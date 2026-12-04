@@ -44,9 +44,10 @@ export interface Progress {
   cards: Record<string, CardState>;
   /**
    * Today's counts, and Study's set for the day once more than SET_SIZE cards were due (see studyDue in session.ts):
-   * the cards in it, by key. Missing on days without one; a new day starts without one.
+   * the cards in it, by key, and when it was made (`setAt`, so the later of two copies' wins a merge); empty once it's
+   * done with nothing else due. Missing on days without one; a new day starts without one.
    */
-  today: { day: string; newCount: number; reviewCount: number; set?: string[] };
+  today: { day: string; newCount: number; reviewCount: number; set?: string[]; setAt?: number };
   /** Review results by local day (YYYY-MM-DD), for measuring recall. */
   history: Record<string, DayTally>;
   settings: Settings;
@@ -221,7 +222,7 @@ export function sanitize(data: Data, now: number): Progress {
   const t = data.today;
   const today =
     isObject(t) && typeof t.day === 'string' && DAY.test(t.day) && isCount(t.newCount) && isCount(t.reviewCount)
-      ? { day: t.day, newCount: t.newCount, reviewCount: t.reviewCount, ...(isKeyList(t.set) ? { set: t.set } : {}) }
+      ? { day: t.day, newCount: t.newCount, reviewCount: t.reviewCount, ...(isKeyList(t.set) ? { set: t.set, ...(isWhole(t.setAt) ? { setAt: t.setAt } : {}) } : {}) }
       : fresh.today;
 
   const history: Record<string, DayTally> = {};
@@ -373,8 +374,12 @@ export function mergeInto(target: Progress, other: Progress, { since = -Infinity
   if (other.today.day === target.today.day) {
     target.today.newCount = Math.max(target.today.newCount, other.today.newCount);
     target.today.reviewCount = Math.max(target.today.reviewCount, other.today.reviewCount);
-    // Two copies that each made a set keep this one's: the learner is working through it here.
-    if (!target.today.set && other.today.set) target.today.set = [...other.today.set];
+    // Two copies that each made a set keep the later one, so a stale copy can't bring back a set already moved on from.
+    if (other.today.set && (!target.today.set || (other.today.setAt ?? -1) > (target.today.setAt ?? -1))) {
+      target.today.set = [...other.today.set];
+      if (other.today.setAt === undefined) delete target.today.setAt;
+      else target.today.setAt = other.today.setAt;
+    }
   } else if (other.today.day > target.today.day) {
     target.today = { ...other.today, ...(other.today.set ? { set: [...other.today.set] } : {}) };
   }

@@ -17,6 +17,14 @@ function backlog(n: number) {
   return app;
 }
 
+/** Answer whatever is asked: the first choice, or Good, then on past any feedback. */
+function step(root: HTMLElement): void {
+  const choice = root.querySelector<HTMLButtonElement>('.choice');
+  if (choice) choice.click();
+  else answer(root);
+  root.querySelector<HTMLButtonElement>('.continue')?.click();
+}
+
 const left = (root: HTMLElement) => Number(root.querySelector('.session-count')!.textContent!.split(' ')[0]);
 
 /** Answer the card on screen right. */
@@ -42,11 +50,25 @@ describe('Study on a big backlog', () => {
     expect(app.progress.today.set).toEqual(set);
 
     button(root, 'Study 21 more').click();
-    expect(left(root)).toBe(21);
     expect(app.progress.today.set).toHaveLength(21);
     expect(app.progress.today.set!.some((key) => set.includes(key))).toBe(false);
-    // A set under the chart's threshold has none.
-    expect(root.querySelector('.burn-down')).toBeNull();
+    root.querySelector<HTMLButtonElement>('button.session-count')!.click();
+    expect(root.querySelector('#set-breakdown')!.textContent).toContain('21 of 21 left in this set');
+    // The last set: what comes after it counts too, as it always has, so a right answer never adds to the count.
+    let before = left(root);
+    for (let i = 0; i < 21; i++) {
+      answer(root);
+      expect(left(root)).toBe(before - 1);
+      before = left(root);
+    }
+    // Done, with nothing else due: the set is finished, and Study goes on to the ways those words start, without
+    // making a set of each card it starts.
+    expect(app.progress.today.set).toEqual([]);
+    for (let i = 0; i < 10; i++) {
+      expect(root.textContent).not.toContain("That's the set done");
+      expect(root.querySelector('button.session-count')).toBeNull();
+      step(root);
+    }
   });
 
   it('opens the count out into the full breakdown', () => {

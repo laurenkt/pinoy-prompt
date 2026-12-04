@@ -437,15 +437,20 @@ describe('merging two copies', () => {
     expect(reset.cards.isa.help).toBeUndefined();
   });
 
-  it("keeps Study's set for the day, from either copy, preferring this one's", () => {
+  it("keeps Study's later set for the day, from either copy", () => {
     const a = emptyProgress(NOW);
     const b = emptyProgress(NOW);
     b.today.set = ['isa', 'dalawa:recall'];
+    b.today.setAt = NOW;
     mergeInto(a, b);
     expect(a.today.set).toEqual(['isa', 'dalawa:recall']);
-    b.today.set = ['tatlo'];
+    // A stale copy doesn't bring back a set already moved on from; a later one replaces it.
+    a.today = { ...a.today, set: ['tatlo'], setAt: NOW + 1000 };
     mergeInto(a, b);
-    expect(a.today.set).toEqual(['isa', 'dalawa:recall']);
+    expect(a.today.set).toEqual(['tatlo']);
+    b.today = { ...b.today, set: [], setAt: NOW + 2000 };
+    mergeInto(a, b);
+    expect(a.today).toMatchObject({ set: [], setAt: NOW + 2000 });
     // Another day's set stays with its day.
     const later = emptyProgress(NOW + DAY_MS);
     later.today.set = ['lima'];

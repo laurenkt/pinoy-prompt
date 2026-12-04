@@ -15,6 +15,7 @@ import {
   pickFormat,
   requeue,
   shuffle,
+  keepDaySet,
   startSet,
   stepKey,
   studyDue,
@@ -122,12 +123,10 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
    */
   function keepSet(): void {
     if (!open) return;
-    app.progress = rollDay(app.progress, app.now());
+    const now = app.now();
+    app.progress = rollDay(app.progress, now);
+    if (keepDaySet(app.progress, now, abilities(app.progress, canPlay()))) app.commit();
     const { set } = due();
-    if (set && !app.progress.today.set) {
-      app.progress.today.set = set;
-      app.commit();
-    }
     const id = set?.join(' ') ?? '';
     if (charted === id) return;
     charted = id;
@@ -469,7 +468,7 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
       { class: 'set-breakdown', id: 'set-breakdown' },
       row(left.length, `of ${set?.length ?? 0} left in this set`),
       row(rest.length, 'more due after it'),
-      row(app.progress.today.reviewCount, 'answered today'),
+      row(app.progress.today.newCount + app.progress.today.reviewCount, 'answered today'),
       h('li', { class: 'muted' }, 'New cards wait until nothing is due.'),
     );
   }
