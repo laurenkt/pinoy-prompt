@@ -238,6 +238,89 @@ export function studyQueue(progress: Progress, now: number, can: Abilities = { l
     .map(({ key }) => key);
 }
 
+/** Study works through a backlog bigger than this a set at a time, so a few days away doesn't mean facing hundreds. */
+export const SET_SIZE = 99;
+
+/** What Study has to review now, split by the day's set (see studyDue). */
+export interface StudyDue {
+  /** The day's set, by key, as it was made; null while Study isn't working through one, or once it's done with nothing else due. */
+  set: string[] | null;
+  /** Cards to study now (studyQueue order): within the set while there is one, otherwise all of them. */
+  left: string[];
+  /** Cards to study now outside the set, waiting for the learner to choose another set. Empty without a set. */
+  rest: string[];
+}
+
+/**
+ * The cards to study now (see studyQueue), split by the day's set. Once more than SET_SIZE are due, Study works on a
+ * set of them as if they were all that was due, re-attempts included, and nothing new comes in while any card is
+ * due. The set is kept for the day (`today.set`, see keepDaySet); until Study makes one, the one it would make is
+ * given here, so Home and the icon count the same cards Study will ask. A set done with nothing else due no longer
+ * holds anything back, and is kept as finished (an empty set) so the cards Study goes on to start don't make another.
+ */
+export function studyDue(progress: Progress, now: number, can: Abilities = { listen: true }): StudyDue {
+  const queue = studyQueue(progress, now, can);
+  const set = progress.today.set ?? (queue.length > SET_SIZE ? pickSet(progress, queue, now) : null);
+  if (!set?.length) return { set: null, left: queue, rest: [] };
+  const inSet = new Set(set);
+  const left = queue.filter((key) => inSet.has(key));
+  const outside = queue.filter((key) => !inSet.has(key));
+  // A set with room (the last of the day, made from everything due) takes in cards that fall due while it's worked
+  // through, rather than leaving them for a set of their own.
+  const room = Math.max(0, SET_SIZE - set.length);
+  const rest = outside.slice(room);
+  left.push(...outside.slice(0, room));
+  return left.length || rest.length ? { set, left, rest } : { set: null, left, rest };
+}
+
+/**
+ * Keep the day's set as Study goes: save the day's first once more than SET_SIZE cards are due (as studyDue already
+ * counts it, even if they came due mid-session), and mark it finished once it's done with nothing else due (see
+ * studyDue), whatever can be asked now. Whether progress changed, to be saved.
+ */
+export function keepDaySet(progress: Progress, now: number, can: Abilities): boolean {
+  const kept = progress.today.set;
+  const { set } = studyDue(progress, now, can);
+  if (!kept && set) return setDaySet(progress, set, now);
+  // Finished only once nothing is due at all: a listening card waiting for the sound still counts.
+  if (kept?.length && !studyDue(progress, now, { listen: true }).set) return setDaySet(progress, [], now);
+  return false;
+}
+
+function setDaySet(progress: Progress, set: string[], now: number): true {
+  progress.today = { ...progress.today, set, setAt: now };
+  return true;
+}
+
+/**
+ * Up to SET_SIZE of the cards to study now (by key, see studyQueue), for a set. Cards still being learned come first,
+ * as they're mid-way through; then, taking turns, the weakest (least likely to be remembered) and the longest overdue,
+ * so a set back after days away is a mix and not only the cards most likely forgotten.
+ */
+export function pickSet(progress: Progress, queue: string[], now: number): string[] {
+  const learning = queue.filter((key) => progress.cards[key].interval < 1);
+  const settled = queue.filter((key) => progress.cards[key].interval >= 1);
+  const weakest = [...settled].sort((a, b) => recallChance(progress.cards[a], now) - recallChance(progress.cards[b], now));
+  const overdue = [...settled].sort((a, b) => progress.cards[a].due - progress.cards[b].due);
+  const picked = new Set(learning.slice(0, SET_SIZE));
+  for (let i = 0; picked.size < Math.min(SET_SIZE, queue.length); i++) {
+    picked.add(weakest[i]);
+    if (picked.size < SET_SIZE) picked.add(overdue[i]);
+  }
+  return [...picked];
+}
+
+/**
+ * Start Study's next set: the day's set becomes up to SET_SIZE of the cards due now (see studyDue). Study makes the
+ * day's first by itself once more than SET_SIZE are due; each after that only when the learner chooses to go on.
+ * Changes progress, to be saved.
+ */
+export function startSet(progress: Progress, now: number, can: Abilities = { listen: true }): void {
+  const { set, left, rest } = studyDue(progress, now, can);
+  const due = set && left.length === 0 ? rest : studyQueue(progress, now, can);
+  setDaySet(progress, pickSet(progress, due, now), now);
+}
+
 /**
  * The ways of studying words met that are ready to start, as steps, in the order the words were met: each once the
  * word's reading card has settled (see settled), so a word is learned one way before another, and only ways that can
@@ -255,7 +338,8 @@ export function upcomingWays(progress: Progress, can: Abilities = { listen: true
 }
 
 /**
- * What open-ended study has left to ask before it's caught up: the cards to study now (see studyQueue), and the
+ * What open-ended study has left to ask before it's caught up, or while it works through a set (see studyDue), before
+ * the set is done, with how many are due outside it (`rest`): the cards to study now (see studyQueue), and the
  * cards still to start today, ways of words already met (see upcomingWays) and new words the daily rate allows.
  * Fresh ones count even while too many cards are being learned to start them (see MAX_LEARNING): those cards are
  * in studyQueue, so there are reviews to do first anyway.
@@ -264,13 +348,17 @@ export function upcomingWays(progress: Progress, can: Abilities = { listen: true
  * (see settled), which starts its other ways and can let in a phrase built on it. So a right answer never adds to
  * what's left, and a wrong one doesn't either: a word forgotten still settles on its next right answer.
  */
-export function studyLeft(progress: Progress, now: number, can: Abilities = { listen: true }): { reviews: number; fresh: number } {
-  const queue = studyQueue(progress, now, can);
-  const ahead: Progress = queue.length ? { ...progress, cards: { ...progress.cards } } : progress;
-  for (const key of queue) ahead.cards[key] = review(progress.cards[key], 'good', now);
+export function studyLeft(progress: Progress, now: number, can: Abilities = { listen: true }): { reviews: number; fresh: number; rest: number } {
+  const { left, rest } = studyDue(progress, now, can);
+  // Nothing new comes in while cards outside the set are due, so there's nothing fresh to count. On the last set, what
+  // comes after it counts, as it always has, so a right answer never adds to the count.
+  if (rest.length) return { reviews: left.length, fresh: 0, rest: rest.length };
+  const ahead: Progress = left.length ? { ...progress, cards: { ...progress.cards } } : progress;
+  for (const key of left) ahead.cards[key] = review(progress.cards[key], 'good', now);
   return {
-    reviews: queue.length,
+    reviews: left.length,
     fresh: upcomingWays(ahead, can).length + upcomingNewCards(ahead, newCardsLeftToday(progress)).length,
+    rest: 0,
   };
 }
 
@@ -307,16 +395,17 @@ export function nextStudyStep(progress: Progress, now: number, recent: string[],
     return { cardId: card.id, way, kind: 'review', format: pickFormat(progress.cards[key], way, random, card.kind) };
   };
   // A full gap when there's enough to fill it; otherwise just not the same card twice running.
-  const queue = studyQueue(progress, now, can);
+  // Within the day's set while there is one, as if those were all that was due (see studyDue).
+  const { set, left: queue } = studyDue(progress, now, can);
   const review = queue.find((key) => !shownRecently.has(idOf(key))) ?? queue.find((key) => idOf(key) !== last);
   if (review) return reviewOf(review);
-
-  if (learningCount(progress, can) < MAX_LEARNING) {
+  // Nothing new comes in while there's a set: with it done and more due, Study waits for the learner to choose another.
+  if (!set && learningCount(progress, can) < MAX_LEARNING) {
     const ways = upcomingWays(progress, can);
     const way = ways.find((s) => !shownRecently.has(s.cardId)) ?? ways.find((s) => s.cardId !== last);
     if (way) return way;
   }
-  if (newCardsLeftToday(progress) > 0 && learningCount(progress, can) < MAX_LEARNING) {
+  if (!set && newCardsLeftToday(progress) > 0 && learningCount(progress, can) < MAX_LEARNING) {
     const [fresh] = upcomingNewCards(progress, 1);
     if (fresh) return { cardId: fresh, kind: 'new', format: isVocab(getCard(fresh)!) ? 'read' : 'gap' };
   }

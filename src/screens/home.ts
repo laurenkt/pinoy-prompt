@@ -143,13 +143,15 @@ function studyButton(app: App, isFirstRun: boolean): { el: HTMLElement; changesI
   const progress = rollDay(app.progress, now);
   // The same checks Study makes for its next step, so the button never promises something else.
   const can = abilities(progress, canPlay());
-  const { reviews, fresh } = studyLeft(progress, now, can);
+  const { reviews, fresh, rest } = studyLeft(progress, now, can);
   const next = isFirstRun ? null : nextStudyAt(progress, now, can);
   let mode: { kind: string; icon: 'cards' | 'plus'; kicker: string; title: string };
   // A count changes once the next card falls due; a wait, each time the unit it's counted in runs out.
   let changesIn = next === null ? null : next - now;
   if (isFirstRun) mode = { kind: 'learn', icon: 'plus', kicker: 'Start here', title: 'Learn' };
   else if (reviews > 0) mode = { kind: 'review', icon: 'cards', kicker: `${plural(reviews, 'card')} due`, title: 'Review' };
+  // The day's set is done and more are due: Study offers the next set.
+  else if (rest > 0) mode = { kind: 'review', icon: 'cards', kicker: 'Set done', title: 'Review' };
   else if (fresh > 0) mode = { kind: 'learn', icon: 'plus', kicker: plural(fresh, 'new card'), title: 'Learn' };
   else {
     mode = { kind: 'caught-up', icon: 'cards', kicker: next === null ? 'All caught up' : `Next in ${formatWait(next - now)}`, title: 'Study' };
