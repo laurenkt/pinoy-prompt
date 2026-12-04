@@ -33,6 +33,7 @@ import {
   SET_SIZE,
   pickSet,
   startSet,
+  keepDaySet,
   studyDue,
   studyLeft,
   studyQueue,
@@ -332,6 +333,28 @@ describe('a big backlog, a set at a time', () => {
     expect(set).toHaveLength(SET_SIZE);
     expect(set[0]).toBe(learning);
     for (const id of [...strong, ...weak]) expect(set).toContain(id);
+  });
+
+  it('takes cards that fall due during the last set into it, rather than leaving them for a set of their own', () => {
+    const { progress, ids } = backlog(SET_SIZE + 5);
+    startSet(progress, NOW, CAN);
+    for (const key of progress.today.set!) recordAnswer(progress, key, 'good', NOW);
+    startSet(progress, NOW, CAN);
+    expect(progress.today.set).toHaveLength(5);
+    // A card answered earlier falls due again while the last five are being worked through.
+    progress.cards[ids[0]] = { ...progress.cards[ids[0]], due: NOW - 1 };
+    expect(studyLeft(progress, NOW, CAN)).toMatchObject({ reviews: 6, rest: 0 });
+  });
+
+  it("isn't finished while a card in it waits for the sound", () => {
+    const { progress, ids } = backlog(SET_SIZE + 5);
+    learn(progress, ids.slice(0, 2), 10, true);
+    for (const id of ids.slice(0, 2)) progress.cards[cardKey(id, 'listen')].due = NOW - 1;
+    keepDaySet(progress, NOW, CAN);
+    const quiet = { listen: false };
+    for (const key of studyDue(progress, NOW, quiet).left) recordAnswer(progress, key, 'good', NOW);
+    expect(keepDaySet(progress, NOW, quiet)).toBe(false);
+    expect(progress.today.set!.length).toBeGreaterThan(0);
   });
 
   it('keeps the set for the day, so a new day starts a new one', () => {

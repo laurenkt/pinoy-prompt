@@ -88,3 +88,11 @@ it("doesn't touch the icon again while the number stays the same", () => {
   showDueBadge(progress, now, nav);
   expect(nav.clearAppBadge).toHaveBeenCalledOnce();
 });
+
+it("counts today's cards, not those of the set kept for the day before", () => {
+  const { progress, now } = learner(true);
+  // A full set from the day the learner met these, none of it due now.
+  progress.today.set = Array.from({ length: 99 }, (_, i) => `gone-${i}`);
+  showDueBadge(progress, now, nav);
+  expect(nav.setAppBadge).toHaveBeenCalledWith(2);
+});

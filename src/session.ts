@@ -264,20 +264,26 @@ export function studyDue(progress: Progress, now: number, can: Abilities = { lis
   if (!set?.length) return { set: null, left: queue, rest: [] };
   const inSet = new Set(set);
   const left = queue.filter((key) => inSet.has(key));
-  const rest = queue.filter((key) => !inSet.has(key));
+  const outside = queue.filter((key) => !inSet.has(key));
+  // A set with room (the last of the day, made from everything due) takes in cards that fall due while it's worked
+  // through, rather than leaving them for a set of their own.
+  const room = Math.max(0, SET_SIZE - set.length);
+  const rest = outside.slice(room);
+  left.push(...outside.slice(0, room));
   return left.length || rest.length ? { set, left, rest } : { set: null, left, rest };
 }
 
 /**
  * Keep the day's set as Study goes: save the day's first once more than SET_SIZE cards are due (as studyDue already
  * counts it, even if they came due mid-session), and mark it finished once it's done with nothing else due (see
- * studyDue). Whether progress changed, to be saved.
+ * studyDue), whatever can be asked now. Whether progress changed, to be saved.
  */
 export function keepDaySet(progress: Progress, now: number, can: Abilities): boolean {
   const kept = progress.today.set;
   const { set } = studyDue(progress, now, can);
   if (!kept && set) return setDaySet(progress, set, now);
-  if (kept?.length && !set) return setDaySet(progress, [], now);
+  // Finished only once nothing is due at all: a listening card waiting for the sound still counts.
+  if (kept?.length && !studyDue(progress, now, { listen: true }).set) return setDaySet(progress, [], now);
   return false;
 }
 

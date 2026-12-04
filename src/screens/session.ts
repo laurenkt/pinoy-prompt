@@ -500,8 +500,12 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
   function nextSet(): void {
     const now = app.now();
     app.progress = rollDay(app.progress, now);
-    startSet(app.progress, now, abilities(app.progress, canPlay()));
-    app.commit();
+    // Past midnight the day's set is gone, and a new day makes its own only if it needs one (see keepSet).
+    const { set, left } = due();
+    if (set && !left.length) {
+      startSet(app.progress, now, abilities(app.progress, canPlay()));
+      app.commit();
+    }
     breakdownOpen = false;
     next();
   }
