@@ -226,18 +226,10 @@ const SCREENS = {
   'drills-picture-answered': (page) => pictureRecall(page, true),
   'drills-build': (page) => drillGuide(page, 'recall'),
   study: (page) => page.click('.hub-btn.big:not(.chat-btn)'),
-  // Back after days away, with 150 words due (400 or so cards, with their ways): Study's burn-down after 16 answers, a few of them forgotten.
+  // Back after days away, with 150 words due (400 or so cards, with their ways), so Study works on a set of 99: its
+  // burn-down after 16 answers, a few of them forgotten.
   'study-backlog': async (page) => {
-    await page.evaluate(async () => {
-      const { load, recordAnswer, save } = await import('/src/store.ts');
-      const { LEARN_ORDER } = await import('/src/deck.ts');
-      const progress = load(Date.now());
-      for (const id of LEARN_ORDER.slice(0, 150)) recordAnswer(progress, id, 'good', Date.now() - 9 * 86_400_000);
-      for (const state of Object.values(progress.cards)) state.due = Date.now() - 86_400_000;
-      progress.today.newCount = progress.settings.dailyNew;
-      save(progress, { replace: true });
-    });
-    await page.reload();
+    await backlog(page);
     await page.click('.hub-btn.big:not(.chat-btn)');
     if (!(await page.$('.burn-down'))) throw new Error('Study opened without its burn-down: fewer cards due than it needs');
     for (let i = 0; i < 40 && Number(await page.textContent('.burn-done strong')) < 16; i++) {
@@ -251,6 +243,17 @@ const SCREENS = {
       if (!next) throw new Error('Nothing to answer in Study');
       await next.click();
     }
+  },
+  // The same backlog, with the set's count tapped open into the full breakdown.
+  'study-set-breakdown': async (page) => {
+    await backlog(page);
+    await page.click('.hub-btn.big:not(.chat-btn)');
+    await page.click('button.session-count');
+  },
+  // The day's set done with more due: Study offers the next set. Home says the set is done.
+  'study-set-done': async (page) => {
+    await backlog(page, true);
+    await page.click('.hub-btn.big:not(.chat-btn)');
   },
   // A word due to be recalled in Study, asked from its picture and turned over to rate.
   'study-picture': async (page) => {
@@ -895,6 +898,28 @@ async function speakOnly(page) {
   await drillOnlySpeak(page);
   await page.click('.speak .btn.primary');
   await page.waitForSelector('.speak.ready', { timeout: 60_000 });
+}
+
+/**
+ * Back after days away: 150 more words met nine days ago and every card due, then Home. With `setDone`, the day's
+ * set is already done (its cards answered and no longer due), and the rest wait for the next.
+ */
+async function backlog(page, setDone = false) {
+  await page.evaluate(async (setDone) => {
+    const { load, recordAnswer, save } = await import('/src/store.ts');
+    const { LEARN_ORDER } = await import('/src/deck.ts');
+    const progress = load(Date.now());
+    for (const id of LEARN_ORDER.slice(0, 150)) recordAnswer(progress, id, 'good', Date.now() - 9 * 86_400_000);
+    for (const state of Object.values(progress.cards)) state.due = Date.now() - 86_400_000;
+    progress.today.newCount = progress.settings.dailyNew;
+    if (setDone) {
+      const set = Object.keys(progress.cards).slice(0, 99);
+      for (const key of set) progress.cards[key].due = Date.now() + 86_400_000;
+      progress.today.set = set;
+    }
+    save(progress, { replace: true });
+  }, setDone);
+  await page.reload();
 }
 
 /**

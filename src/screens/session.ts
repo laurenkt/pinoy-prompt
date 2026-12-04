@@ -3,6 +3,7 @@ import { VOCAB, getCard, isVocab, unitOf, type Card, type Drill } from '../deck'
 import { KIND_INFO } from '../guides';
 import {
   DRILL_MIN_WORDS,
+  SET_SIZE,
   abilities,
   askAs,
   buildExtraSession,
@@ -14,7 +15,9 @@ import {
   pickFormat,
   requeue,
   shuffle,
+  startSet,
   stepKey,
+  studyDue,
   studyLeft,
   unmetCount,
   upcomingNewCards,
@@ -28,10 +31,10 @@ import { recordAnswer, rollDay } from '../store';
 import { audioPair, choiceList, h, hookView, iconButton, progressBar, recallCue } from '../ui';
 import { continueButton, countdown, holdOnTap, previousButton, type Countdown } from './auto-advance';
 import { drillPrompt, gapLine, guideAnswer, guideBody, guideFeedback, guideQuestion, guideQuestionView, sentenceClip, type GuideQuestion } from './guide-question';
-import { burnDownChart, noteLeft, settleLeft, startBurnDown } from './burn-down';
+import { burnDownChart, noteLeft, settleLeft, startBurnDown, type BurnDown } from './burn-down';
 import { quietToggle } from './quiet';
 
-type Phase = 'topic-intro' | 'intro' | 'quiz' | 'feedback' | 'front' | 'back' | 'missed' | 'caught-up' | 'done';
+type Phase = 'topic-intro' | 'intro' | 'quiz' | 'feedback' | 'front' | 'back' | 'missed' | 'set-done' | 'caught-up' | 'done';
 
 const RATINGS: { rating: Rating; label: string }[] = [
   { rating: 'again', label: 'Again' },
@@ -43,7 +46,7 @@ const RATINGS: { rating: Rating; label: string }[] = [
 const PRAISE = ['Magaling!', 'Galing!', 'Tama!', 'Ayos!'];
 
 /** Phases where the current card hasn't been answered yet, so the one before it can still be looked back at. */
-const UNANSWERED: Phase[] = ['topic-intro', 'intro', 'quiz', 'front', 'caught-up', 'done'];
+const UNANSWERED: Phase[] = ['topic-intro', 'intro', 'quiz', 'front', 'set-done', 'caught-up', 'done'];
 /** Phases a card is left in once answered, which it can be looked back at in from the next one. */
 const ANSWERED: Phase[] = ['feedback', 'back', 'missed'];
 
@@ -95,14 +98,42 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
     ({ step, card, phase, format, choices, picked, hookShown, pictured, drill, guide, praise } = s);
   }
 
-  /** Counting down to caught up, as Study will see it: a new day brings new cards. */
+  /** Counting down to caught up, or to the end of the day's set, as Study will see it: a new day brings new cards. */
   function leftToStudy(): number {
     const now = app.now();
     const { reviews, fresh } = studyLeft(rollDay(app.progress, now), now, abilities(app.progress, canPlay()));
     return reviews + fresh;
   }
-  /** Open-ended study that starts on a big backlog charts the count after every answer (see burn-down.ts). */
-  const burn = open ? startBurnDown(leftToStudy()) : null;
+  /** What's due now, split by the day's set (see studyDue). */
+  function due() {
+    const now = app.now();
+    return studyDue(rollDay(app.progress, now), now, abilities(app.progress, canPlay()));
+  }
+  /** The set the burn-down is charting, so a new one (the next set, or a new day's) starts a new chart. */
+  let charted: string | undefined;
+  /** Open-ended study that starts on a big backlog, or a big set, charts the count after every answer (see burn-down.ts). */
+  let burn: BurnDown | null = null;
+  /** Whether the header's count is opened out into the full breakdown of what's due. */
+  let breakdownOpen = false;
+
+  /**
+   * Open-ended study on a backlog bigger than SET_SIZE works through it a set at a time: the day's first set is made
+   * as Study starts on it, and saved, so leaving and coming back carries on with the same cards.
+   */
+  function keepSet(): void {
+    if (!open) return;
+    app.progress = rollDay(app.progress, app.now());
+    const { set } = due();
+    if (set && !app.progress.today.set) {
+      app.progress.today.set = set;
+      app.commit();
+    }
+    const id = set?.join(' ') ?? '';
+    if (charted === id) return;
+    charted = id;
+    burn = startBurnDown(leftToStudy());
+  }
+  keepSet();
 
   holdOnTap(root, hold);
 
@@ -122,8 +153,8 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
 
   function take(): Step | undefined {
     if (!open) return queue.shift();
-    // Study can run past midnight without leaving the screen, so start the new day's counts here.
-    app.progress = rollDay(app.progress, app.now());
+    // Study can run past midnight without leaving the screen, so start the new day's counts (and set) here.
+    keepSet();
     return nextStudyStep(app.progress, app.now(), recent, abilities(app.progress, canPlay())) ?? undefined;
   }
 
@@ -152,8 +183,9 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
     // A missed card asked again straight away can't offer its own answer to look back at.
     if (previous && previous.card?.id === card?.id) previous = null;
     if (!step || !card) {
-      // Open-ended study runs until it's caught up, then points on to Drills.
-      phase = open ? 'caught-up' : 'done';
+      // Open-ended study runs until it's caught up, then points on to Drills; or to the end of the day's set, then
+      // offers the next.
+      phase = !open ? 'done' : due().rest.length ? 'set-done' : 'caught-up';
     } else if (step.kind === 'new' && !isIntroduced(app.progress, card.id)) {
       const unit = unitOf(card.id);
       const unitIsFresh = unit && !unit.cards.some((c) => isIntroduced(app.progress, c.id));
@@ -357,11 +389,28 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
       const left = (reviewing?.phase ?? phase) === 'caught-up' ? 0 : leftToStudy();
       // The chart drawn under the header ends on this same count.
       if (burn) settleLeft(burn, left);
+      // Working through a set, the count is the set's; a tap opens out everything behind it.
+      const count = due().set
+        ? h(
+            'button',
+            {
+              class: 'session-count chip filter-toggle',
+              'aria-expanded': String(breakdownOpen),
+              'aria-controls': 'set-breakdown',
+              onclick: () => {
+                breakdownOpen = !breakdownOpen;
+                draw();
+                root.querySelector<HTMLButtonElement>('.session-count')?.focus();
+              },
+            },
+            `${left} left`,
+          )
+        : h('span', { class: 'session-count' }, `${left} left`);
       return h(
         'header',
         { class: 'session-header' },
         iconButton('close', 'Stop studying', close),
-        h('span', { class: 'session-count' }, `${left} left`),
+        count,
         h('span', { class: 'session-title' }, 'Study'),
         quietToggle(app, quietChanged),
       );
@@ -382,6 +431,7 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
   function draw(): void {
     root.replaceChildren(
       header(),
+      ...(open && breakdownOpen && due().set ? [breakdown()] : []),
       // Not over the summary, which has its own numbers.
       ...(burn && phase !== 'done' ? [burnDownChart(burn)] : []),
       h('div', { class: 'session-body' }, previous && !reviewing && UNANSWERED.includes(phase) && previousButton(lookBack), body()),
@@ -391,6 +441,7 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
   }
 
   function body(): HTMLElement {
+    if (phase === 'set-done') return setDoneView();
     if (phase === 'caught-up') return caughtUpView();
     if (phase === 'done' || !card) return doneView();
     switch (phase) {
@@ -407,6 +458,53 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
       case 'missed':
         return isVocab(card) ? missedView(card) : guideMissedView(card);
     }
+  }
+
+  /** Everything behind the header's count while working through a set. */
+  function breakdown(): HTMLElement {
+    const { set, left, rest } = due();
+    const row = (n: number, text: string) => h('li', null, h('strong', null, String(n)), ` ${text}`);
+    return h(
+      'ul',
+      { class: 'set-breakdown', id: 'set-breakdown' },
+      row(left.length, `of ${set?.length ?? 0} left in this set`),
+      row(rest.length, 'more due after it'),
+      row(app.progress.today.reviewCount, 'answered today'),
+      h('li', { class: 'muted' }, 'New cards wait until nothing is due.'),
+    );
+  }
+
+  /** The day's set is done and more are due: the learner chooses whether to take on another. */
+  function setDoneView(): HTMLElement {
+    const more = due().rest.length;
+    const next = Math.min(more, SET_SIZE);
+    return h(
+      'div',
+      { class: 'panel center' },
+      h('p', { class: 'eyebrow' }, stats.answered ? 'Nice work' : "Today's set"),
+      h('h2', null, "That's the set done"),
+      h(
+        'p',
+        null,
+        `${more} more ${more === 1 ? 'card is' : 'cards are'} due. You can stop here, or take on ${next === more ? (more === 1 ? 'that one' : 'those') : `the next ${next}`} as a set of ${next === 1 ? 'its' : 'their'} own.`,
+      ),
+      h(
+        'div',
+        { class: 'stack' },
+        h('button', { class: 'btn primary big', 'data-autofocus': true, onclick: nextSet }, `Study ${next} more`),
+        h('button', { class: 'btn secondary', onclick: close }, 'Stop'),
+      ),
+    );
+  }
+
+  /** Take on another set of what's due, chosen by the learner. */
+  function nextSet(): void {
+    const now = app.now();
+    app.progress = rollDay(app.progress, now);
+    startSet(app.progress, now, abilities(app.progress, canPlay()));
+    app.commit();
+    breakdownOpen = false;
+    next();
   }
 
   function caughtUpView(): HTMLElement {

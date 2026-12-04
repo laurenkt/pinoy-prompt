@@ -1,5 +1,7 @@
 // An experiment: when Study opens on a big backlog (after a few days away), a small burn-down under its header
-// shows how far down the pile the session has come, on a true scale, and how many answers are done.
+// shows how far down the pile the session has come, on a true scale, and how many answers are done. On a backlog
+// big enough to be worked through a set at a time (SET_SIZE in session.ts), the pile is the set, and each new set
+// starts a new chart.
 // Self-contained so it can be taken out again: Study's screen only starts it and feeds it its own count.
 
 import { svg, h } from '../ui';

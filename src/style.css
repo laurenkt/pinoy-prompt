@@ -736,6 +736,34 @@ p {
   margin-top: 8px;
 }
 
+/* Study's count while it works through a set of a big backlog: a chip, like Drills' filter, that opens out the full
+   breakdown of what's due under the header. */
+.session-count.chip {
+  flex: none;
+  margin-right: auto;
+}
+
+.set-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: -6px 0 14px;
+  padding: 0;
+  list-style: none;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.set-breakdown strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.set-breakdown li.muted {
+  flex-basis: 100%;
+  font-weight: 400;
+}
+
 /* Study's burn-down (screens/burn-down.ts), on a big backlog only: the cards left after each answer, beside how many
    are done, on a true scale from nothing, with the way down from here hatched like Home's forecast. Drawn straight
    on the screen like Home's chart, under the header's count of what's left. */

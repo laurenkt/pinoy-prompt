@@ -354,6 +354,21 @@ function expectValid(p: Progress): void {
   expect(typeof p.settings.autoplay).toBe('boolean');
 }
 
+describe("Study's set for the day", () => {
+  it('is saved and read back, and left out when damaged', () => {
+    const progress = emptyProgress(NOW);
+    progress.today.set = ['isa', 'dalawa:listen'];
+    const envelope = { schema: SCHEMA, rev: 1, savedAt: NOW, resetAt: 0, progress };
+    expect(decodeOk(encode(envelope)).progress.today.set).toEqual(['isa', 'dalawa:listen']);
+    const damaged = JSON.parse(encode(envelope));
+    damaged.progress.today.set = ['isa', 3];
+    const read = decodeOk(JSON.stringify(damaged)).progress.today;
+    expect(read.set).toBeUndefined();
+    // The day's counts are kept whatever happened to the set.
+    expect(read.day).toBe(progress.today.day);
+  });
+});
+
 describe('merging two copies', () => {
   it('keeps every card from both and the more recently reviewed version of each', () => {
     const a = emptyProgress(NOW);
@@ -420,6 +435,22 @@ describe('merging two copies', () => {
     reset.cards.isa = review(newCardState(NOW + 15_000), 'good', NOW + 15_000);
     mergeInto(reset, old, { since: NOW + 10_000 });
     expect(reset.cards.isa.help).toBeUndefined();
+  });
+
+  it("keeps Study's set for the day, from either copy, preferring this one's", () => {
+    const a = emptyProgress(NOW);
+    const b = emptyProgress(NOW);
+    b.today.set = ['isa', 'dalawa:recall'];
+    mergeInto(a, b);
+    expect(a.today.set).toEqual(['isa', 'dalawa:recall']);
+    b.today.set = ['tatlo'];
+    mergeInto(a, b);
+    expect(a.today.set).toEqual(['isa', 'dalawa:recall']);
+    // Another day's set stays with its day.
+    const later = emptyProgress(NOW + DAY_MS);
+    later.today.set = ['lima'];
+    mergeInto(a, later);
+    expect(a.today).toEqual(later.today);
   });
 
   it('keeps the newer day counters', () => {

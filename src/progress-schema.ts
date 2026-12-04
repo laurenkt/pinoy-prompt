@@ -42,7 +42,11 @@ export interface DayTally {
 
 export interface Progress {
   cards: Record<string, CardState>;
-  today: { day: string; newCount: number; reviewCount: number };
+  /**
+   * Today's counts, and Study's set for the day once more than SET_SIZE cards were due (see studyDue in session.ts):
+   * the cards in it, by key. Missing on days without one; a new day starts without one.
+   */
+  today: { day: string; newCount: number; reviewCount: number; set?: string[] };
   /** Review results by local day (YYYY-MM-DD), for measuring recall. */
   history: Record<string, DayTally>;
   settings: Settings;
@@ -217,7 +221,7 @@ export function sanitize(data: Data, now: number): Progress {
   const t = data.today;
   const today =
     isObject(t) && typeof t.day === 'string' && DAY.test(t.day) && isCount(t.newCount) && isCount(t.reviewCount)
-      ? { day: t.day, newCount: t.newCount, reviewCount: t.reviewCount }
+      ? { day: t.day, newCount: t.newCount, reviewCount: t.reviewCount, ...(isKeyList(t.set) ? { set: t.set } : {}) }
       : fresh.today;
 
   const history: Record<string, DayTally> = {};
@@ -369,8 +373,10 @@ export function mergeInto(target: Progress, other: Progress, { since = -Infinity
   if (other.today.day === target.today.day) {
     target.today.newCount = Math.max(target.today.newCount, other.today.newCount);
     target.today.reviewCount = Math.max(target.today.reviewCount, other.today.reviewCount);
+    // Two copies that each made a set keep this one's: the learner is working through it here.
+    if (!target.today.set && other.today.set) target.today.set = [...other.today.set];
   } else if (other.today.day > target.today.day) {
-    target.today = { ...other.today };
+    target.today = { ...other.today, ...(other.today.set ? { set: [...other.today.set] } : {}) };
   }
   // Days before a reset stay erased. Where both copies have a day, keep the
   // fuller tally whole, so its reviews and misses still belong together.
@@ -405,6 +411,11 @@ function isNumber(v: unknown): v is number {
 
 function isWhole(v: unknown): v is number {
   return Number.isInteger(v);
+}
+
+/** A list of card keys, as Study's set for the day is kept (today.set). */
+function isKeyList(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((k) => typeof k === 'string');
 }
 
 function isCount(v: unknown): v is number {

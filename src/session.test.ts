@@ -30,6 +30,10 @@ import {
   setDrillNote,
   pickFormat,
   requeue,
+  SET_SIZE,
+  pickSet,
+  startSet,
+  studyDue,
   studyLeft,
   studyQueue,
   stepKey,
@@ -37,7 +41,7 @@ import {
   upcomingNewCards,
 } from './session';
 import { DAY_MS, DRILL_STREAK, newCardState, startOfDayAfter } from './srs';
-import { emptyProgress, recordAnswer } from './store';
+import { emptyProgress, recordAnswer, rollDay } from './store';
 
 const NOW = Date.UTC(2026, 0, 1, 12);
 
@@ -270,6 +274,72 @@ describe('studyLeft', () => {
     expect(before).toBe(studyWays(getCard(id)!).length);
     recordAnswer(progress, id, 'again', NOW);
     expect(total(progress)).toBe(before);
+  });
+});
+
+describe('a big backlog, a set at a time', () => {
+  /** A learner back after days away: `n` words, read only, each `days` into its schedule and due a day ago. */
+  function backlog(n: number, dailyNew = 8) {
+    const progress = emptyProgress(NOW);
+    progress.settings.dailyNew = dailyNew;
+    const ids = VOCAB_ORDER.slice(0, n);
+    learn(progress, ids, 10);
+    ids.forEach((id, i) => (progress.cards[id] = { ...progress.cards[id], due: NOW - DAY_MS - i * 60_000 }));
+    return { progress, ids };
+  }
+
+  it('leaves a backlog of up to SET_SIZE as it is', () => {
+    const { progress } = backlog(SET_SIZE);
+    expect(studyDue(progress, NOW, CAN)).toEqual({ set: null, left: studyQueue(progress, NOW, CAN), rest: [] });
+  });
+
+  it('works through a bigger one as a set of SET_SIZE, as if those were all that was due', () => {
+    const { progress } = backlog(SET_SIZE + 30);
+    const { set, left, rest } = studyDue(progress, NOW, CAN);
+    expect(set).toHaveLength(SET_SIZE);
+    expect(left).toHaveLength(SET_SIZE);
+    expect(rest).toHaveLength(30);
+    expect(studyLeft(progress, NOW, CAN)).toEqual({ reviews: SET_SIZE, fresh: 0, rest: 30 });
+    progress.today.set = set!;
+    const recent: string[] = [];
+    let asked = 0;
+    for (let step = nextStudyStep(progress, NOW, recent, CAN); step; step = nextStudyStep(progress, NOW, recent, CAN)) {
+      expect(set).toContain(stepKey(step));
+      // A miss comes back within the set, like any re-attempt.
+      recordAnswer(progress, stepKey(step), asked === 0 ? 'again' : 'good', NOW);
+      recent.push(stepKey(step));
+      asked++;
+    }
+    expect(asked).toBe(SET_SIZE + 1);
+    // Done with the set, and more due: nothing new comes in, and nothing more is asked until another set is chosen.
+    expect(studyLeft(progress, NOW, CAN)).toEqual({ reviews: 0, fresh: 0, rest: 30 });
+    startSet(progress, NOW, CAN);
+    expect(progress.today.set).toHaveLength(30);
+    expect(studyLeft(progress, NOW, CAN)).toMatchObject({ reviews: 30, rest: 0 });
+    expect(nextStudyStep(progress, NOW, recent, CAN)?.kind).toBe('review');
+  });
+
+  it('mixes the weakest cards with the longest overdue, after any still being learned', () => {
+    const { progress, ids } = backlog(SET_SIZE * 2);
+    // The longest overdue are strong (long schedules); the weakest were due only just now, on short ones.
+    const strong = ids.slice(-10);
+    strong.forEach((id) => (progress.cards[id] = { ...progress.cards[id], interval: 200, due: NOW - 30 * DAY_MS }));
+    const weak = ids.slice(0, 10);
+    weak.forEach((id) => (progress.cards[id] = { ...progress.cards[id], interval: 1, due: NOW - 1, reviewed: NOW - 20 * DAY_MS }));
+    const learning = ids[50];
+    progress.cards[learning] = { ...progress.cards[learning], interval: 0, due: NOW + 30_000 };
+    const set = pickSet(progress, studyQueue(progress, NOW, CAN), NOW);
+    expect(set).toHaveLength(SET_SIZE);
+    expect(set[0]).toBe(learning);
+    for (const id of [...strong, ...weak]) expect(set).toContain(id);
+  });
+
+  it('keeps the set for the day, so a new day starts a new one', () => {
+    const { progress } = backlog(SET_SIZE + 5);
+    startSet(progress, NOW, CAN);
+    const first = progress.today.set!;
+    expect(studyDue(progress, NOW, CAN).set).toBe(first);
+    expect(studyDue(rollDay(progress, NOW + DAY_MS), NOW + DAY_MS, CAN).set).not.toBe(first);
   });
 });
 
