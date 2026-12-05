@@ -102,6 +102,17 @@ export function tutorAvailable(progress: Progress, deps: Pick<TutorDeps, 'key' |
   return !!deps.key() && progress.settings.mic && progress.settings.sound && deps.recordingSupported();
 }
 
+/** The live tutor's call, going or connecting (one at a time, across cards), so it can be hung up from outside. */
+let activeHangUp: (() => void) | null = null;
+
+/**
+ * Hang up the live tutor's call, if one is going or connecting. Leaving the screen by any route comes here through
+ * `app.navigate`, and so does putting the app away (main.ts), as Chat's call is.
+ */
+export function hangUpTutor(): void {
+  activeHangUp?.();
+}
+
 export interface Tutor {
   /** The "?" to hold, beside the answer. The same element on every redraw of the question. */
   button: HTMLButtonElement;
@@ -219,7 +230,10 @@ export function tutorFor(
     if (call || calling) return;
     const key = deps.key();
     if (!key) return show({ kind: 'note', text: 'The tutor needs an OpenAI key. Add one in Settings.' });
+    // Another card's call, still going, ends first: one voice at a time.
+    hangUpTutor();
     const controller = (calling = new AbortController());
+    activeHangUp = hungUp;
     // This call, while it's the tutor's: not hung up, and no other started since.
     const token = ++calls;
     const mine = () => token === calls;
@@ -261,6 +275,7 @@ export function tutorFor(
             calls++;
             callOver();
             if (e && !gone) show({ kind: 'note', text: errorText(e) });
+            else cutOff();
           },
         },
         deps.callDeps,
@@ -298,7 +313,26 @@ export function tutorFor(
     unanswered = null;
     connected = false;
     call = null;
+    if (activeHangUp === hungUp) activeHangUp = null;
     deps.holdAudio(false);
+  }
+
+  /** Hung up from outside (the app put away, the screen left): a question held or on its way is given up, and says so. */
+  function hungUp(): void {
+    hangUp();
+    cutOff();
+  }
+
+  /** The call ended under a question: it's let go, and the bubble says to ask again rather than wait. */
+  function cutOff(): void {
+    if (gone) return;
+    waiting?.();
+    waiting = null;
+    down = false;
+    committed = false;
+    if (status.kind === 'starting' || status.kind === 'listening' || status.kind === 'thinking') {
+      show({ kind: 'note', text: 'The call ended. Hold the ? and ask again.' });
+    }
   }
 
   /** End the live call, or stop it connecting. */
@@ -444,7 +478,6 @@ export function tutorFor(
       );
       return;
     }
-    deps.wakeAudio();
     committed = false;
     heard = false;
     if (live) {
@@ -453,6 +486,8 @@ export function tutorFor(
       waiting = deps.after(TAP_MS, commit);
       return;
     }
+    // The live call plays its voice itself; one question at a time plays its answer through the shared audio.
+    deps.wakeAudio();
     const mine = deps.record({
       held: true,
       onListening: () => {
@@ -579,7 +614,9 @@ export function tutorFor(
     if (live) {
       committed = false;
       call?.setMuted(true);
-      if (openedByPress && !turns.length) hangUp();
+      // GPT-Live heard the question start and would answer half of it: the call ends with it, as does one only just
+      // opened by this press.
+      if (wasQuestion || (openedByPress && !turns.length)) hangUp();
     }
     if (wasQuestion) show({ kind: 'idle' });
   }

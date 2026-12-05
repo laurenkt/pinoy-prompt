@@ -50,7 +50,6 @@ export function forgetApiKey(): void {
 /** Talk always speaks as Beacon, the one GPT-Live voice with a Filipino accent. */
 const TALK_VOICE = 'beacon';
 
-/** Clear the voice choice Settings used to offer, now that there's only Beacon. Safe to delete once old installs have all launched since. */
 const CLASSIC_TUTOR_STORAGE = 'pinoy-prompt:classic-tutor';
 
 /**
@@ -74,6 +73,7 @@ export function chooseLiveTutor(on: boolean): void {
   }
 }
 
+/** Clear the voice choice Settings used to offer, now that there's only Beacon. Safe to delete once old installs have all launched since. */
 export function forgetRetiredVoiceChoice(): void {
   try {
     localStorage.removeItem(RETIRED_VOICE_STORAGE);
@@ -982,6 +982,7 @@ export async function startCall(
       error?: { message?: string };
       delegation?: { id?: string; target?: string };
       event?: BackendEvent;
+      delegation_id?: string;
     };
     try {
       event = JSON.parse(data);
@@ -1020,7 +1021,7 @@ export async function startCall(
         if (event.delegation?.id && event.delegation.target !== 'responses') events.onDelegation?.(event.delegation.id);
         break;
       case 'response.event':
-        if (backend && event.event) fromBackend(event.event);
+        if (backend && event.event) fromBackend(event.delegation_id ?? '', event.event);
         break;
       case 'session.closed':
         finish();
@@ -1032,8 +1033,8 @@ export async function startCall(
     }
   }
 
-  /** The backend's tool calls in the response under way, answered together once it completes. */
-  let calls: { call_id: string; name: string; arguments?: string }[] = [];
+  /** The backend's tool calls in each response under way (by delegation), answered together once it completes. */
+  const calls = new Map<string, { call_id: string; name: string; arguments?: string }[]>();
   let sent = 0;
   const send = (event: object) => {
     if (channel?.readyState !== 'open') return;
@@ -1043,16 +1044,16 @@ export async function startCall(
       // The channel is closing; the call ends with it.
     }
   };
-  function fromBackend(e: BackendEvent): void {
+  function fromBackend(delegation: string, e: BackendEvent): void {
     if (e.type === 'response.output_item.done' && e.item?.type === 'function_call' && e.item.call_id && e.item.name) {
-      calls.push({ call_id: e.item.call_id, name: e.item.name, arguments: e.item.arguments });
+      calls.set(delegation, [...(calls.get(delegation) ?? []), { call_id: e.item.call_id, name: e.item.name, arguments: e.item.arguments }]);
       return;
     }
-    if (e.type !== 'response.completed' && e.type !== 'response.done') return;
+    if (e.type !== 'response.completed') return;
     if (backend && e.response?.usage) addSpend(tokenCost(backend.model, e.response.usage));
-    if (!calls.length) return;
-    const answered = calls;
-    calls = [];
+    const answered = calls.get(delegation);
+    calls.delete(delegation);
+    if (!answered?.length) return;
     for (const call of answered) {
       let args: unknown = {};
       try {

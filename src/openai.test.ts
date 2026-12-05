@@ -242,6 +242,17 @@ describe('startCall', () => {
     // A response with nothing to run asks for nothing more.
     envelope({ type: 'response.completed', response: { id: 'resp_2', output: [] } });
     expect(f.peer.channel.sent).toHaveLength(2);
+    // Two delegations at once each answer their own calls, when their own response completes (a done alone doesn't).
+    const other = (event: object) => f.peer.channel.emit({ type: 'response.event', delegation_id: 'del_2', event });
+    other({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_2', name: 'find_cards', arguments: '{"query":"kumain"}' } });
+    envelope({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_3', name: 'find_cards', arguments: '{}' } });
+    envelope({ type: 'response.done', response: { id: 'resp_3', output: [], usage } });
+    expect(f.peer.channel.sent).toHaveLength(2);
+    other({ type: 'response.completed', response: { id: 'resp_4', output: [] } });
+    expect(f.peer.channel.sent.slice(2)).toEqual([
+      { type: 'response.item.create', event_id: 'backend_3', item: { type: 'function_call_output', call_id: 'call_2', output: 'found kumain' } },
+      { type: 'response.create', event_id: 'backend_4' },
+    ]);
   });
 
   it('says when the microphone is open, before the call connects', async () => {

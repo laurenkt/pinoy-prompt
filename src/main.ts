@@ -8,6 +8,7 @@ import { practiceScreen } from './screens/practice';
 import { sessionScreen } from './screens/session';
 import { settingsScreen } from './screens/settings';
 import { hangUpTalk, talkScreen } from './screens/talk';
+import { hangUpTutor } from './screens/tutor';
 import { endWalk, walkScreen } from './screens/walk';
 import { wordsScreen } from './screens/words';
 import { forgetRetiredVoiceChoice } from './openai';
@@ -50,6 +51,7 @@ const app: App = {
     stop();
     cancelRecording();
     hangUpTalk();
+    hangUpTutor();
     endWalk();
     endMicrophoneAsk();
     keyHandler = null;
@@ -163,6 +165,10 @@ function saved(ok: boolean): void {
 keepBadgeCurrent(() => app.progress);
 // Home's Study button keeps itself current only while the app is on show (home.ts): draw Home again on coming back.
 // Only Home: other screens hold a session or a half-typed answer.
+// The tutor's live call ends when the app is put away (it bills by the minute), as the microphone closes then.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hangUpTutor();
+});
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || shown?.name !== 'home') return;
   app.progress = rollDay(app.progress, Date.now());
