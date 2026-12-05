@@ -24,7 +24,9 @@ function fakeDeps(over: Partial<TutorDeps> = {}): TutorDeps {
       return { audio, stop: () => done({ samples: new Float32Array(1600).fill(0.1), speech: true }), cancel: () => done({ samples: new Float32Array(0), speech: false }) };
     }),
     transcribe: vi.fn(async () => 'What about papunta?'),
-    askTutor: vi.fn(async () => ({ said: 'Papunta means on the way.', audio: new ArrayBuffer(4), messages: [{ role: 'assistant', content: 'Papunta means on the way.' } as TutorMessage] })),
+    askTutor: vi.fn(async () => ({ said: 'Papunta means on the way.', messages: [{ role: 'assistant', content: 'Papunta means on the way.' } as TutorMessage] })),
+    speakTutor: vi.fn(async () => new ArrayBuffer(4)),
+    listeningSound: vi.fn(),
     playAudio: vi.fn(async () => {}),
     wakeAudio: vi.fn(),
     microphoneAllowed: () => true,
@@ -79,7 +81,10 @@ describe('the tutor', () => {
     tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
     expect(deps.record).toHaveBeenCalledWith(expect.objectContaining({ held: true }));
     expect(tutor.bubble.textContent).toContain('Getting the mic ready');
+    expect(deps.listeningSound).not.toHaveBeenCalled();
     takes[0].events.onListening!();
+    // A sound as it starts listening, so the learner needn't look.
+    expect(deps.listeningSound).toHaveBeenCalledTimes(1);
     expect(tutor.bubble.textContent).toContain('Listening. Let go to ask.');
     expect(tutor.button.classList.contains('listening')).toBe(true);
     clock += 1500;
@@ -89,8 +94,10 @@ describe('the tutor', () => {
     const asked = vi.mocked(deps.askTutor).mock.calls[0][1];
     expect(asked.instructions).toContain('pumunta = to go (somewhere)');
     expect(asked.instructions).toContain('answering "papunta"');
-    expect(asked.messages).toHaveLength(1);
-    expect(asked.messages[0]).toMatchObject({ role: 'user', content: [{ type: 'input_audio', input_audio: { format: 'wav' } }] });
+    // The question goes to the tutor written out.
+    expect(deps.transcribe).toHaveBeenCalledWith('sk-test-0000000000000000000000', expect.any(Blob), 'question');
+    expect(asked.messages).toEqual([{ role: 'user', content: 'What about papunta?' }]);
+    expect(deps.speakTutor).toHaveBeenCalledWith('sk-test-0000000000000000000000', 'Papunta means on the way.', expect.any(AbortSignal));
     expect(tutor.bubble.querySelector('.tutor-you')?.textContent).toBe('What about papunta?');
     expect(tutor.bubble.querySelector('.tutor-says')?.textContent).toBe('Papunta means on the way.');
     expect(deps.playAudio).toHaveBeenCalledTimes(1);
@@ -102,7 +109,7 @@ describe('the tutor', () => {
     await hold(tutor.button);
     await hold(tutor.button);
     const second = vi.mocked(deps.askTutor).mock.calls[1][1].messages;
-    expect(second.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(second.map((m) => ('role' in m ? m.role : m.type))).toEqual(['user', 'assistant', 'user']);
     expect(tutor.bubble.querySelectorAll('.tutor-says')).toHaveLength(2);
   });
 
@@ -153,6 +160,18 @@ describe('the tutor', () => {
     expect(deps.transcribe).not.toHaveBeenCalled();
   });
 
+  it('closes, and a tap on the ? opens the conversation again', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    tutor.bubble.querySelector<HTMLButtonElement>('.tutor-close')!.click();
+    expect(tutor.bubble.hidden).toBe(true);
+    await hold(tutor.button, 100);
+    expect(tutor.bubble.hidden).toBe(false);
+    expect(tutor.bubble.querySelector('.tutor-says')?.textContent).toBe('Papunta means on the way.');
+    expect(deps.askTutor).toHaveBeenCalledTimes(1);
+  });
+
   it("says so when it heard nothing, and when OpenAI couldn't answer", async () => {
     const deps = fakeDeps({ askTutor: vi.fn(async (): Promise<never> => Promise.reject(new AiError('network', 'down'))) });
     const tutor = tutorOn(deps);
@@ -170,7 +189,7 @@ describe('the tutor', () => {
     const signal = vi.mocked(deps.askTutor).mock.calls[0][1].signal!;
     tutor.dispose();
     expect(signal.aborted).toBe(true);
-    answer({ said: 'Late.', audio: new ArrayBuffer(4), messages: [] });
+    answer({ said: 'Late.', messages: [] });
     await flush();
     expect(deps.playAudio).not.toHaveBeenCalled();
     expect(tutor.bubble.textContent).not.toContain('Late.');
@@ -186,9 +205,10 @@ describe('the tutor on Study and Drills', () => {
     const app = fakeApp(['salamat']);
     const root = sessionScreen(app, [{ kind: 'review', cardId: 'salamat', format: 'remember' }]);
     document.body.append(root);
-    expect(root.querySelector('.prompt.has-tutor .tutor-btn.waiting')).not.toBeNull();
+    expect(root.querySelector('.tutor-btn')).toBeNull();
     button(root, 'Show the meaning').click();
-    const ask = root.querySelector<HTMLElement>('.tutor-btn:not(.waiting)')!;
+    // On the answer: beside the meaning it was turned over to.
+    const ask = root.querySelector<HTMLElement>('.answer.has-tutor > .tutor-btn')!;
     expect(ask).not.toBeNull();
     const before = JSON.stringify(app.progress);
     await hold(ask);
@@ -206,7 +226,6 @@ describe('the tutor on Study and Drills', () => {
     const root = sessionScreen(app, [{ kind: 'review', cardId: 'salamat', format: 'remember' }]);
     button(root, 'Show the meaning').click();
     expect(root.querySelector('.tutor-btn')).toBeNull();
-    expect(root.querySelector('.prompt.has-tutor')).toBeNull();
   });
 
   it('shows on a drill once answered, and starts afresh on the next question', async () => {
@@ -215,12 +234,14 @@ describe('the tutor on Study and Drills', () => {
     const root = practiceScreen(app, noMic, null);
     document.body.append(root);
     drillScope(root, ['read']);
-    expect(root.querySelector('.tutor-btn.waiting')).not.toBeNull();
+    expect(root.querySelector('.tutor-btn')).toBeNull();
     root.querySelector<HTMLButtonElement>('.choice')!.click();
-    await hold(root.querySelector<HTMLElement>('.tutor-btn:not(.waiting)')!);
-    expect(root.querySelector('.tutor-says')).not.toBeNull();
+    // In the feedback, beside the answer it gives.
+    await hold(root.querySelector<HTMLElement>('.feedback.has-tutor > .tutor-btn')!);
+    // Laid over the panel, not in its column.
+    expect(root.querySelector('.panel > .tutor-bubble .tutor-says')).not.toBeNull();
     button(root, 'Next').click();
     expect(root.querySelector('.tutor-says')).toBeNull();
-    expect(root.querySelector('.tutor-btn.waiting')).not.toBeNull();
+    expect(root.querySelector('.tutor-btn')).toBeNull();
   });
 });

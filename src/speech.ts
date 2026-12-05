@@ -255,6 +255,14 @@ function chimeSound(ctx: AudioContext): AudioBuffer {
   ]);
 }
 
+/**
+ * One short, soft note rising a little as it ends: the microphone is listening now, so speak (the tutor's "?"). Unlike
+ * the chime's two notes, which mean right.
+ */
+export function listeningSound(): void {
+  void playMade('listening', (ctx) => bell(ctx, 0.16, [{ at: 0, freq: 880, level: 0.08, decay: 0.05 }, { at: 0.05, freq: 1174.66, level: 0.06, decay: 0.04 }]));
+}
+
 /** How often the waiting sound comes while something is on its way. */
 const WAITING_EVERY_MS = 1200;
 

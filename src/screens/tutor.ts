@@ -1,16 +1,16 @@
-// The "?" on an answered card: hold it and ask the tutor about the card out loud, let go, and the tutor answers out
-// loud, its words in a speech bubble under the card. Hold again to follow up. The conversation belongs to the card
+// The "?" on an answered card's answer: hold it and ask the tutor about the card out loud, let go, and the tutor answers
+// out loud, its words in a speech bubble that pops out of the "?" over the card. Hold again to follow up. The conversation belongs to the card
 // on screen: the screen makes one tutor per question and drops it when the question goes (dispose), so nothing of it
 // is kept. Only with an OpenAI key, the microphone on and the sound on (quiet mode turns it off with either).
 
 import { audioContext, clipsSupported } from '../audio-engine';
-import { AiError, askTutor, errorText, getApiKey, transcribe, type TutorMessage } from '../openai';
+import { AiError, askTutor, errorText, getApiKey, speakTutor, transcribe, type TutorMessage } from '../openai';
 import type { Progress } from '../progress-schema';
 import { askMicrophone, microphoneAllowed } from '../microphone';
 import { record, recordingSupported, RecordError, toWav, type Recording } from '../recorder';
-import { playAudio, stop } from '../speech';
+import { listeningSound, playAudio, stop } from '../speech';
 import { TUTOR_TOOLS, tutorInstructions, tutorLookUp, type TutorCard } from '../tutor';
-import { h, icon } from '../ui';
+import { h, icon, iconButton } from '../ui';
 import { PROBLEMS } from './speak';
 
 /** A press shorter than this was a tap, not a question: the bubble says to hold it. */
@@ -21,7 +21,10 @@ export interface TutorDeps {
   record: typeof record;
   recordingSupported(): boolean;
   askTutor: typeof askTutor;
+  speakTutor: typeof speakTutor;
   transcribe: typeof transcribe;
+  /** A short sound as the microphone starts listening, so the learner knows to speak without looking. */
+  listeningSound(): void;
   /** Play the tutor's answer, as card audio plays a clip (so stop() and the sound switch reach it). */
   playAudio(bytes: ArrayBuffer): Promise<void>;
   /** Start the shared audio inside the learner's letting go, a tap to iOS, so the answer can play when it comes. */
@@ -37,7 +40,9 @@ export const browserTutorDeps: TutorDeps = {
   record,
   recordingSupported: () => recordingSupported() && clipsSupported(),
   askTutor,
+  speakTutor,
   transcribe,
+  listeningSound,
   playAudio,
   wakeAudio: () => {
     if (clipsSupported()) audioContext();
@@ -52,10 +57,12 @@ export function tutorAvailable(progress: Progress, deps: Pick<TutorDeps, 'key' |
 }
 
 export interface Tutor {
-  /** The "?" to hold, for the card's top corner. The same element on every redraw of the question. */
+  /** The "?" to hold, beside the answer. The same element on every redraw of the question. */
   button: HTMLButtonElement;
-  /** The speech bubble, to go straight under the card. Empty and hidden until the first question. */
+  /** The speech bubble, laid over the panel from the "?" (placeTutor). Empty and hidden until the first question. */
   bubble: HTMLElement;
+  /** Lay the bubble over the panel again from where the "?" is now, once the view is on screen. */
+  place(): void;
   /** The question is going: stop listening, give up a question on its way and forget the conversation. */
   dispose(): void;
 }
@@ -65,14 +72,6 @@ type Status = { kind: 'idle' } | { kind: 'starting' } | { kind: 'listening' } | 
 interface Turn {
   who: 'you' | 'tutor';
   text: string;
-}
-
-/** A WAV as base64, as Chat Completions takes audio. In pieces, as one call with every byte overflows the stack. */
-async function base64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
 }
 
 /**
@@ -87,13 +86,15 @@ export function tutorFor(
   { onPress, deps = browserTutorDeps }: { onPress?: () => void; deps?: TutorDeps } = {},
 ): Tutor {
   const turns: Turn[] = [];
-  /** The conversation as the tutor sees it: the learner's questions as audio, its answers as text. */
+  /** The conversation as the tutor sees it: the learner's questions as written out, its answers, its lookups. */
   const messages: TutorMessage[] = [];
   let status: Status = { kind: 'idle' };
   let recording: Recording | null = null;
   let pressedAt = 0;
   let gone = false;
   let asking: AbortController | null = null;
+  /** The learner closed the bubble; a tap on the "?" opens it again, and so does a new question. */
+  let closed = false;
 
   const button: HTMLButtonElement = h(
     'button',
@@ -107,8 +108,31 @@ export function tutorFor(
     },
     icon('ask'),
   );
-  const bubble = h('div', { class: 'tutor-bubble', role: 'log', 'aria-live': 'polite', hidden: true });
+  const log = h('div', { class: 'tutor-log', role: 'log', 'aria-live': 'polite' });
+  const close = iconButton('close', 'Close', () => {
+    closed = true;
+    draw();
+  });
+  close.classList.add('tutor-close');
+  const bubble = h('div', { class: 'tutor-bubble', hidden: true }, close, log);
   bubble.addEventListener('animationend', () => bubble.classList.remove('opening'));
+
+  /** Lay the bubble over the panel the "?" is in, under the "?" (or over it, without room below), its tail on the "?". */
+  function place(): void {
+    const panel = button.closest<HTMLElement>('.panel');
+    if (bubble.hidden || !panel) return;
+    if (bubble.parentElement !== panel) panel.prepend(bubble);
+    const p = panel.getBoundingClientRect();
+    const b = button.getBoundingClientRect();
+    const below = window.innerHeight - b.bottom;
+    // Over the "?" when there's more room above than below, and too little below for a few lines.
+    const up = below < 320 && b.top > below;
+    bubble.classList.toggle('above', up);
+    bubble.style.top = up ? '' : `${b.bottom - p.top + 12}px`;
+    bubble.style.bottom = up ? `${p.bottom - b.top + 12}px` : '';
+    bubble.style.maxHeight = `${Math.max(160, (up ? b.top : below) - 28)}px`;
+    bubble.style.setProperty('--tail', `${p.right - (b.left + b.width / 2)}px`);
+  }
 
   function draw(): void {
     const busy = status.kind === 'starting' || status.kind === 'listening';
@@ -125,11 +149,15 @@ export function tutorFor(
               ? h('p', { class: 'tutor-status note' }, status.text)
               : null;
     const more = turns.length > 0 && status.kind === 'idle' ? h('p', { class: 'tutor-status' }, 'Hold the ? to ask more.') : null;
-    bubble.replaceChildren(...turns.map((t) => h('p', { class: t.who === 'you' ? 'tutor-you' : 'tutor-says' }, t.text)), ...[line, more].filter((n) => n !== null));
-    const hidden = !turns.length && status.kind === 'idle';
-    // It pops out of the "?" as it first shows, not on every change after.
+    log.replaceChildren(...turns.map((t) => h('p', { class: t.who === 'you' ? 'tutor-you' : 'tutor-says' }, t.text)), ...[line, more].filter((n) => n !== null));
+    const hidden = closed || (!turns.length && status.kind === 'idle');
+    // It pops out of the "?" as it opens, not on every change after.
     if (bubble.hidden && !hidden) bubble.classList.add('opening');
     bubble.hidden = hidden;
+    place();
+    // The newest question in sight, with the answer under it, scrolling only the bubble.
+    const latest = [...log.querySelectorAll<HTMLElement>('.tutor-you')].pop();
+    log.scrollTop = latest ? latest.offsetTop - log.offsetTop : 0;
   }
 
   function show(next: Status): void {
@@ -141,6 +169,7 @@ export function tutorFor(
   function press(): void {
     if (gone || recording || status.kind === 'thinking') return;
     onPress?.();
+    closed = false;
     // The tutor's last answer (or the card's word) stops for the new question.
     stop();
     // The phone's own question about the microphone comes now, over this press, rather than in the middle of the next.
@@ -155,7 +184,14 @@ export function tutorFor(
     }
     pressedAt = performance.now();
     show({ kind: 'starting' });
-    recording = deps.record({ held: true, onListening: () => recording && show({ kind: 'listening' }) });
+    recording = deps.record({
+      held: true,
+      onListening: () => {
+        if (!recording) return;
+        deps.listeningSound();
+        show({ kind: 'listening' });
+      },
+    });
     const mine = recording;
     void mine.audio.then(
       (take) => {
@@ -180,11 +216,14 @@ export function tutorFor(
     if (status.kind === 'starting') {
       recording = null;
       mine.cancel();
+      if (turns.length && performance.now() - pressedAt < MIN_HOLD_MS) return show({ kind: 'idle' });
       return show({ kind: 'note', text: 'Hold the ? until it says it\'s listening, then ask.' });
     }
     if (performance.now() - pressedAt < MIN_HOLD_MS) {
       recording = null;
       mine.cancel();
+      // A tap brings back a conversation that was closed; otherwise it says how to ask.
+      if (turns.length) return show({ kind: 'idle' });
       return show({ kind: 'note', text: 'Hold the ? while you ask your question, then let go.' });
     }
     show({ kind: 'thinking' });
@@ -194,28 +233,19 @@ export function tutorFor(
   async function ask(samples: Float32Array): Promise<void> {
     const key = deps.key();
     if (!key) return show({ kind: 'note', text: 'The tutor needs an OpenAI key. Add one in Settings.' });
-    show({ kind: 'thinking' });
-    const wav = toWav(samples);
-    const data = await base64(wav);
-    // The card went while the recording was being made ready: nothing is sent.
-    if (gone) return;
-    const question: TutorMessage = { role: 'user', content: [{ type: 'input_audio', input_audio: { data, format: 'wav' } }] };
     const controller = (asking = new AbortController());
-    // What was asked, as words, for the bubble: written out alongside the answer, and fine to go without.
+    const live = () => !gone && !controller.signal.aborted;
+    show({ kind: 'thinking' });
     const yours: Turn = { who: 'you', text: '…' };
-    turns.push(yours);
-    draw();
-    void deps.transcribe(key, wav, 'question').then(
-      (text) => {
-        yours.text = text || '(a question)';
-        if (!gone) draw();
-      },
-      () => {
-        yours.text = '(a question)';
-        if (!gone) draw();
-      },
-    );
     try {
+      // Written out first: the tutor reads the question, as a reasoning model can't hear it.
+      const text = await deps.transcribe(key, toWav(samples), 'question');
+      if (!live()) return;
+      if (!text) return show({ kind: 'note', text: "I didn't catch that. Hold the ? and ask again." });
+      yours.text = text;
+      turns.push(yours);
+      draw();
+      const question: TutorMessage = { role: 'user', content: text };
       const answer = await deps.askTutor(key, {
         instructions: tutorInstructions(on(), progress, now()),
         messages: [...messages, question],
@@ -223,15 +253,18 @@ export function tutorFor(
         lookUp: (name, args) => tutorLookUp(progress, now(), name, args),
         signal: controller.signal,
       });
-      if (gone || controller.signal.aborted) return;
+      if (!live()) return;
       messages.push(question, ...answer.messages);
+      // The words show as soon as they come; the voice follows.
       turns.push({ who: 'tutor', text: answer.said });
       show({ kind: 'idle' });
-      // Not once the card has gone from the screen (the learner moved on, or left).
-      if (answer.audio && button.isConnected) void deps.playAudio(answer.audio).catch(() => {});
+      const audio = await deps.speakTutor(key, answer.said, controller.signal).catch(() => null);
+      // Not once the card has gone from the screen (the learner moved on, or left), or a new question started.
+      if (audio && live() && button.isConnected && !recording) void deps.playAudio(audio).catch(() => {});
     } catch (e) {
-      if (gone || controller.signal.aborted) return;
-      turns.splice(turns.indexOf(yours), 1);
+      if (!live()) return;
+      const at = turns.indexOf(yours);
+      if (at >= 0) turns.splice(at, 1);
       show({ kind: 'note', text: e instanceof AiError ? errorText(e) : 'Something went wrong. Try again.' });
     } finally {
       if (asking === controller) asking = null;
@@ -266,6 +299,7 @@ export function tutorFor(
   return {
     button,
     bubble,
+    place,
     dispose() {
       if (gone) return;
       gone = true;
@@ -279,16 +313,22 @@ export function tutorFor(
 }
 
 /**
- * Put a question's tutor on its view: the "?" at the end of the card's heading (on the card's front, for a drill card
- * that turns over), shown once the question is `answered`, and its bubble straight under the card. Its room on the card
- * is kept while the question is asked too, so nothing on the card moves when it shows.
+ * Put a question's tutor on its view once it's answered: the "?" beside the answer (in the feedback, beside the word's
+ * play buttons, or by the meaning), and its bubble laid over the panel from there.
  */
 export function placeTutor(view: HTMLElement, tutor: Tutor, answered: boolean): void {
-  const card = view.querySelector('.prompt');
-  const heading = card?.querySelector('.eyebrow');
-  if (!card || !heading) return;
-  card.classList.add('has-tutor');
-  tutor.button.classList.toggle('waiting', !answered);
-  heading.append(tutor.button);
-  if (answered) card.after(tutor.bubble);
+  if (!answered) return;
+  const feedback = view.querySelector('.feedback');
+  const audio = view.querySelector('.answer .tl-row .audio-group, .panel.missed .tl-row .audio-group');
+  // The meaning, when that's the answer shown (a word turned over to its meaning).
+  const answer = [...view.querySelectorAll('.answer')].find((a) => a.firstElementChild?.classList.contains('meaning'));
+  const spot = feedback ?? audio ?? answer;
+  if (!spot) return;
+  spot.classList.add('has-tutor');
+  spot.append(tutor.button);
+  // In the new panel straight away, so an open bubble doesn't blink out as the view is redrawn.
+  const panel = view.classList.contains('panel') ? view : view.querySelector('.panel');
+  if (panel && !tutor.bubble.hidden) panel.prepend(tutor.bubble);
+  // Laid over the panel once the view is on screen, where the "?" can be measured.
+  requestAnimationFrame(() => tutor.place());
 }

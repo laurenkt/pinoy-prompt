@@ -27,9 +27,11 @@ import {
   tokenCost,
   VOICE_MODEL,
   askTutor,
-  tutorCost,
+  speakTutor,
+  speechCost,
+  speechPieces,
   TUTOR_MODEL,
-  TUTOR_PRICES,
+  TUTOR_SPEECH_MODEL,
   type CallDeps,
   type CallEvents,
   type TutorMessage,
@@ -615,65 +617,58 @@ describe('hearing a spoken answer', () => {
 describe('the tutor', () => {
   beforeEach(() => localStorage.clear());
 
-  const audio = btoa('mp3 bytes');
-  const answer = (message: unknown, usage?: unknown) => json(200, { choices: [{ message }], usage });
-  const question: TutorMessage = { role: 'user', content: [{ type: 'input_audio', input_audio: { data: 'UklGRg==', format: 'wav' } }] };
+  const reply = (output: unknown[], usage?: unknown) => json(200, { output, usage });
+  const says = (text: string) => ({ type: 'message', content: [{ type: 'output_text', text }] });
+  const question: TutorMessage = { role: 'user', content: 'How is it different from papunta?' };
 
-  it('hears the question and answers out loud, with the words', async () => {
-    const fetchFn = vi.fn(async () => answer({ content: null, audio: { data: audio, transcript: ' Pumunta is the verb. ' } }));
+  it('answers the question written out, from a model that thinks first', async () => {
+    const fetchFn = vi.fn(async () => reply([{ type: 'reasoning' }, says(' Pumunta is the going itself. ')]));
     const got = await askTutor(KEY, { instructions: 'Be a tutor.', messages: [question], tools: [], lookUp: () => '' }, fetchFn as unknown as typeof fetch);
-    expect(got.said).toBe('Pumunta is the verb.');
-    expect(new TextDecoder().decode(got.audio!)).toBe('mp3 bytes');
-    expect(got.messages).toEqual([{ role: 'assistant', content: 'Pumunta is the verb.' }]);
+    expect(got.said).toBe('Pumunta is the going itself.');
+    expect(got.messages).toEqual([{ role: 'assistant', content: 'Pumunta is the going itself.' }]);
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(url).toBe('https://api.openai.com/v1/responses');
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe(TUTOR_MODEL);
-    expect(body.modalities).toEqual(['text', 'audio']);
+    expect(body.reasoning.effort).toBeDefined();
     expect(body.store).toBe(false);
-    expect(body.messages).toEqual([{ role: 'system', content: 'Be a tutor.' }, question]);
+    expect(body.instructions).toBe('Be a tutor.');
+    expect(body.input).toEqual([question]);
   });
 
   it('looks things up in the app, then answers with what it found', async () => {
-    const call = { id: 'call_1', type: 'function', function: { name: 'find_cards', arguments: '{"query":"papunta"}' } };
-    const fetchFn = vi
-      .fn()
-      .mockResolvedValueOnce(answer({ content: null, tool_calls: [call] }))
-      .mockResolvedValueOnce(answer({ content: null, audio: { data: audio, transcript: 'Papunta is on the way.' } }));
+    const call = { type: 'function_call', call_id: 'call_1', name: 'find_cards', arguments: '{"query":"papunta"}' };
+    const fetchFn = vi.fn().mockResolvedValueOnce(reply([call])).mockResolvedValueOnce(reply([says('Papunta is on the way.')]));
     const lookUp = vi.fn(() => 'papunta = heading to');
     const tools = [{ name: 'find_cards', description: 'Find cards.', parameters: { type: 'object', properties: {} } }];
     const got = await askTutor(KEY, { instructions: 'x', messages: [question], tools, lookUp }, fetchFn as unknown as typeof fetch);
     expect(lookUp).toHaveBeenCalledWith('find_cards', { query: 'papunta' });
     const second = JSON.parse((fetchFn.mock.calls[1] as [string, RequestInit])[1].body as string);
-    expect(second.messages.slice(-2)).toEqual([
-      { role: 'assistant', content: null, tool_calls: [call] },
-      { role: 'tool', tool_call_id: 'call_1', content: 'papunta = heading to' },
+    expect(second.input.slice(-2)).toEqual([
+      { type: 'function_call', call_id: 'call_1', name: 'find_cards', arguments: '{"query":"papunta"}' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'papunta = heading to' },
     ]);
-    expect(second.tools).toEqual([{ type: 'function', function: tools[0] }]);
+    expect(second.tools).toEqual([{ type: 'function', ...tools[0] }]);
     expect(got.messages).toHaveLength(3);
     expect(got.said).toBe('Papunta is on the way.');
   });
 
   it('answers with what it has once it has looked things up a few times', async () => {
-    const call = { id: 'c', type: 'function', function: { name: 'my_progress', arguments: '' } };
+    const call = { type: 'function_call', call_id: 'c', name: 'my_progress', arguments: '' };
     const fetchFn = vi.fn(async (_url: string, init: RequestInit) =>
-      JSON.parse(init.body as string).tool_choice === 'none'
-        ? answer({ content: null, audio: { data: audio, transcript: 'Done.' } })
-        : answer({ content: null, tool_calls: [call] }),
+      JSON.parse(init.body as string).tool_choice === 'none' ? reply([says('Done.')]) : reply([call]),
     );
     const got = await askTutor(KEY, { instructions: 'x', messages: [question], tools: [], lookUp: () => 'ok' }, fetchFn as unknown as typeof fetch);
     expect(got.said).toBe('Done.');
     expect(fetchFn).toHaveBeenCalledTimes(4);
   });
 
-  it('adds what it cost to the estimate, audio and text priced apart', async () => {
-    const usage = { prompt_tokens: 1000, completion_tokens: 300, prompt_tokens_details: { audio_tokens: 200 }, completion_tokens_details: { audio_tokens: 250 } };
-    const p = TUTOR_PRICES;
-    const cost = (200 * p.audioInput + 800 * p.textInput + 250 * p.audioOutput + 50 * p.textOutput) / 1e6;
-    expect(tutorCost(usage)).toBeCloseTo(cost, 10);
-    const fetchFn = async () => answer({ content: null, audio: { data: audio, transcript: 'Hi.' } }, usage);
+  it('adds what it cost to the estimate, its thinking and lookups included', async () => {
+    const usage = { input_tokens: 2000, output_tokens: 300, input_tokens_details: { cached_tokens: 1000 } };
+    const fetchFn = async () => reply([says('Hi.')], usage);
     await askTutor(KEY, { instructions: 'x', messages: [question], tools: [], lookUp: () => '' }, fetchFn as unknown as typeof fetch);
-    expect(getSpend().total).toBeCloseTo(cost, 10);
+    expect(getSpend().total).toBeCloseTo(tokenCost(TUTOR_MODEL, usage), 10);
+    expect(getSpend().total).toBeGreaterThan(0);
   });
 
   it('is given up when its signal aborts, as the card goes', async () => {
@@ -686,8 +681,33 @@ describe('the tutor', () => {
   });
 
   it('fails plainly when it says nothing', async () => {
-    const fetchFn = async () => answer({ content: null });
+    const fetchFn = async () => reply([{ type: 'reasoning' }]);
     await expect(askTutor(KEY, { instructions: 'x', messages: [question], tools: [], lookUp: () => '' }, fetchFn as unknown as typeof fetch)).rejects.toBeInstanceOf(AiError);
+  });
+
+  it('splits an answer into sentences to read at once, merging short ones', () => {
+    expect(speechPieces('Yes. Pumunta is going. "Papunta" is on the way!  Kain → kumain?')).toEqual(['Yes. Pumunta is going. "Papunta" is on the way!  Kain → kumain?']);
+    const long = 'This first sentence is long enough on its own to fill nearly all of a piece by itself, so that nothing much else fits after it here. And a second one. A third, short.';
+    expect(speechPieces(long)).toEqual([
+      'This first sentence is long enough on its own to fill nearly all of a piece by itself, so that nothing much else fits after it here.',
+      'And a second one. A third, short.',
+    ]);
+    expect(speechPieces('No full stop at the end')).toEqual(['No full stop at the end']);
+  });
+
+  it('reads the answer aloud in pieces at once, joined in order, and adds an estimate of its cost', async () => {
+    const long = 'This first sentence is long enough on its own to fill nearly all of a piece by itself, so that nothing much else fits after it here. And a second one.';
+    const fetchFn = vi.fn(async (_url: string, init: RequestInit) => {
+      const { input } = JSON.parse(init.body as string);
+      return new Response(input.startsWith('This') ? 'AB' : 'C');
+    });
+    const audio = await speakTutor(KEY, long, undefined, fetchFn as unknown as typeof fetch);
+    expect(new TextDecoder().decode(audio)).toBe('ABC');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.openai.com/v1/audio/speech');
+    expect(JSON.parse(init.body as string)).toMatchObject({ model: TUTOR_SPEECH_MODEL, response_format: 'mp3' });
+    expect(getSpend().total).toBeCloseTo(speechCost(long), 10);
   });
 
   it('writes out a question in English and Tagalog without forcing one language', async () => {

@@ -173,10 +173,11 @@ async function askTutor(page, answer) {
         const [, tl, en] = instructions.match(/The card: (.+?) = (.+?)(?: \(said|\.)/) ?? [, 'pumunta', 'to go'];
         return {
           said: `"${tl}" is the word itself, ${en}. "Papunta" is the on-my-way version: "Papunta na ako", I'm heading there now.`,
-          audio: null,
           messages: [],
         };
       },
+      speakTutor: async () => new ArrayBuffer(0),
+      listeningSound: () => {},
       playAudio: async () => {},
     });
   });
@@ -188,6 +189,8 @@ async function askTutor(page, answer) {
   await page.waitForTimeout(600);
   await page.mouse.up();
   await page.waitForSelector('.tutor-says');
+  // Laid over the card once it's measured.
+  await page.waitForTimeout(300);
 }
 
 /** How to reach each screen from Home. */
