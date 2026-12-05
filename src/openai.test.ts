@@ -638,18 +638,23 @@ describe('the tutor', () => {
 
   it('looks things up in the app, then answers with what it found', async () => {
     const call = { type: 'function_call', call_id: 'call_1', name: 'find_cards', arguments: '{"query":"papunta"}' };
-    const fetchFn = vi.fn().mockResolvedValueOnce(reply([call])).mockResolvedValueOnce(reply([says('Papunta is on the way.')]));
+    const thought = { type: 'reasoning', id: 'rs_1', encrypted_content: 'sealed', summary: [] };
+    const fetchFn = vi.fn().mockResolvedValueOnce(reply([thought, call])).mockResolvedValueOnce(reply([says('Papunta is on the way.')]));
     const lookUp = vi.fn(() => 'papunta = heading to');
     const tools = [{ name: 'find_cards', description: 'Find cards.', parameters: { type: 'object', properties: {} } }];
     const got = await askTutor(KEY, { instructions: 'x', messages: [question], tools, lookUp }, fetchFn as unknown as typeof fetch);
     expect(lookUp).toHaveBeenCalledWith('find_cards', { query: 'papunta' });
     const second = JSON.parse((fetchFn.mock.calls[1] as [string, RequestInit])[1].body as string);
-    expect(second.input.slice(-2)).toEqual([
+    // Its thinking is handed back with the lookup, so it carries on from it.
+    expect(second.include).toEqual(['reasoning.encrypted_content']);
+    expect(second.input.slice(-3)).toEqual([
+      thought,
       { type: 'function_call', call_id: 'call_1', name: 'find_cards', arguments: '{"query":"papunta"}' },
       { type: 'function_call_output', call_id: 'call_1', output: 'papunta = heading to' },
     ]);
     expect(second.tools).toEqual([{ type: 'function', ...tools[0] }]);
-    expect(got.messages).toHaveLength(3);
+    // The conversation after keeps the lookups and the answer, not the thinking.
+    expect(got.messages.map((m) => ('role' in m ? m.role : m.type))).toEqual(['function_call', 'function_call_output', 'assistant']);
     expect(got.said).toBe('Papunta is on the way.');
   });
 
@@ -702,12 +707,13 @@ describe('the tutor', () => {
       return new Response(input.startsWith('This') ? 'AB' : 'C');
     });
     const audio = await speakTutor(KEY, long, undefined, fetchFn as unknown as typeof fetch);
-    expect(new TextDecoder().decode(audio)).toBe('ABC');
+    // Each piece apart, to be decoded on its own (playAudio).
+    expect(audio.map((a) => new TextDecoder().decode(a))).toEqual(['AB', 'C']);
     expect(fetchFn).toHaveBeenCalledTimes(2);
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://api.openai.com/v1/audio/speech');
     expect(JSON.parse(init.body as string)).toMatchObject({ model: TUTOR_SPEECH_MODEL, response_format: 'mp3' });
-    expect(getSpend().total).toBeCloseTo(speechCost(long), 10);
+    expect(getSpend().total).toBeCloseTo(speechPieces(long).reduce((n, p) => n + speechCost(p), 0), 10);
   });
 
   it('writes out a question in English and Tagalog without forcing one language', async () => {
@@ -716,5 +722,14 @@ describe('the tutor', () => {
     const form = (fetchFn.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
     expect(form.get('language')).toBeNull();
     expect(form.get('prompt')).toContain('Tagalog');
+  });
+
+  it('gives up writing out a question when its signal aborts', async () => {
+    const controller = new AbortController();
+    const fetchFn = (_url: string, init: RequestInit) =>
+      new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+    const written = transcribe(KEY, new Blob(['x']), 'question', fetchFn as unknown as typeof fetch, controller.signal);
+    controller.abort();
+    await expect(written).rejects.toMatchObject({ kind: 'network' });
   });
 });

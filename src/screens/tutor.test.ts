@@ -8,10 +8,19 @@ import type { RecorderEvents, Take } from '../recorder';
 import { button, drillScope, fakeApp, flush, noMic } from '../test/screen';
 import { practiceScreen } from './practice';
 import { sessionScreen } from './session';
-import { browserTutorDeps, MIN_HOLD_MS, tutorAvailable, tutorFor, type TutorDeps } from './tutor';
+import { browserTutorDeps, MIN_HOLD_MS, TAP_MS, tutorAvailable, tutorFor, type TutorDeps } from './tutor';
 
 let clock = 0;
 let takes: { events: RecorderEvents; done(take: Take): void }[];
+/** What's waiting on a timer (deps.after), run by elapse(). */
+let timers: (() => void)[];
+
+/** Let the timers run: a press held past a tap opens the microphone. */
+function elapse(): void {
+  const due = timers;
+  timers = [];
+  for (const fn of due) fn();
+}
 
 function fakeDeps(over: Partial<TutorDeps> = {}): TutorDeps {
   return {
@@ -25,20 +34,26 @@ function fakeDeps(over: Partial<TutorDeps> = {}): TutorDeps {
     }),
     transcribe: vi.fn(async () => 'What about papunta?'),
     askTutor: vi.fn(async () => ({ said: 'Papunta means on the way.', messages: [{ role: 'assistant', content: 'Papunta means on the way.' } as TutorMessage] })),
-    speakTutor: vi.fn(async () => new ArrayBuffer(4)),
+    speakTutor: vi.fn(async () => [new ArrayBuffer(4)]),
     listeningSound: vi.fn(),
     playAudio: vi.fn(async () => {}),
     wakeAudio: vi.fn(),
     microphoneAllowed: () => true,
     askMicrophone: vi.fn(async () => true),
+    after: (_ms, fn) => {
+      timers.push(fn);
+      return () => (timers = timers.filter((t) => t !== fn));
+    },
     ...over,
   };
 }
 
 /** Hold the "?" for `ms`, then let go. */
 async function hold(button: HTMLElement, ms = MIN_HOLD_MS + 100): Promise<void> {
+  const before = takes.length;
   button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, bubbles: true }));
-  takes.at(-1)?.events.onListening?.();
+  if (ms >= TAP_MS) elapse();
+  if (takes.length > before) takes.at(-1)!.events.onListening?.();
   clock += ms;
   button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, bubbles: true }));
   for (let i = 0; i < 5; i++) await flush();
@@ -54,6 +69,7 @@ function tutorOn(deps: TutorDeps, right: boolean | null = false) {
 beforeEach(() => {
   clock = 1000;
   takes = [];
+  timers = [];
   vi.spyOn(performance, 'now').mockImplementation(() => clock);
 });
 afterEach(() => {
@@ -79,6 +95,9 @@ describe('the tutor', () => {
     const tutor = tutorOn(deps);
     expect(tutor.bubble.hidden).toBe(true);
     tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    // Nothing opens on a tap: only held past one.
+    expect(deps.record).not.toHaveBeenCalled();
+    elapse();
     expect(deps.record).toHaveBeenCalledWith(expect.objectContaining({ held: true }));
     expect(tutor.bubble.textContent).toContain('Getting the mic ready');
     expect(deps.listeningSound).not.toHaveBeenCalled();
@@ -95,7 +114,7 @@ describe('the tutor', () => {
     expect(asked.instructions).toContain('pumunta = to go (somewhere)');
     expect(asked.instructions).toContain('answering "papunta"');
     // The question goes to the tutor written out.
-    expect(deps.transcribe).toHaveBeenCalledWith('sk-test-0000000000000000000000', expect.any(Blob), 'question');
+    expect(deps.transcribe).toHaveBeenCalledWith('sk-test-0000000000000000000000', expect.any(Blob), 'question', undefined, expect.any(AbortSignal));
     expect(asked.messages).toEqual([{ role: 'user', content: 'What about papunta?' }]);
     expect(deps.speakTutor).toHaveBeenCalledWith('sk-test-0000000000000000000000', 'Papunta means on the way.', expect.any(AbortSignal));
     expect(tutor.bubble.querySelector('.tutor-you')?.textContent).toBe('What about papunta?');
@@ -140,6 +159,7 @@ describe('the tutor', () => {
     const deps = fakeDeps();
     const tutor = tutorOn(deps);
     tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    elapse();
     clock += 2000;
     tutor.button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
     await flush();
@@ -151,6 +171,7 @@ describe('the tutor', () => {
     const deps = fakeDeps();
     const tutor = tutorOn(deps);
     tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    elapse();
     takes[0].events.onListening!();
     clock += 1500;
     tutor.button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
@@ -160,16 +181,50 @@ describe('the tutor', () => {
     expect(deps.transcribe).not.toHaveBeenCalled();
   });
 
-  it('closes, and a tap on the ? opens the conversation again', async () => {
+  it('tucks away into the ? with a tap on the bubble, and a tap on the ? brings it out again without the microphone', async () => {
     const deps = fakeDeps();
     const tutor = tutorOn(deps);
     await hold(tutor.button);
-    tutor.bubble.querySelector<HTMLButtonElement>('.tutor-close')!.click();
+    tutor.bubble.click();
+    const woken = vi.mocked(deps.wakeAudio).mock.calls.length;
     expect(tutor.bubble.hidden).toBe(true);
+    // A conversation tucked away shows on the "?".
+    expect(tutor.button.classList.contains('tucked')).toBe(true);
     await hold(tutor.button, 100);
     expect(tutor.bubble.hidden).toBe(false);
+    expect(tutor.button.classList.contains('tucked')).toBe(false);
     expect(tutor.bubble.querySelector('.tutor-says')?.textContent).toBe('Papunta means on the way.');
+    expect(deps.record).toHaveBeenCalledTimes(1);
+    expect(deps.wakeAudio).toHaveBeenCalledTimes(woken);
+    // And a tap on the "?" tucks it away again.
+    await hold(tutor.button, 100);
+    expect(tutor.bubble.hidden).toBe(true);
     expect(deps.askTutor).toHaveBeenCalledTimes(1);
+  });
+
+  it('comes out of the ? to say what went wrong, even tucked away', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    tutor.bubble.click();
+    vi.mocked(deps.transcribe).mockResolvedValueOnce('');
+    await hold(tutor.button);
+    expect(tutor.bubble.hidden).toBe(false);
+    expect(tutor.bubble.textContent).toContain("I didn't catch that");
+  });
+
+  it('gives up an answer still on its way when a new question starts, so it never plays over it', async () => {
+    let speak!: (pieces: ArrayBuffer[]) => void;
+    const deps = fakeDeps({ speakTutor: vi.fn(() => new Promise<ArrayBuffer[]>((r) => (speak = r))) });
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    const signal = vi.mocked(deps.speakTutor).mock.calls[0][2]!;
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    elapse();
+    expect(signal.aborted).toBe(true);
+    speak([new ArrayBuffer(4)]);
+    await flush();
+    expect(deps.playAudio).not.toHaveBeenCalled();
   });
 
   it("says so when it heard nothing, and when OpenAI couldn't answer", async () => {

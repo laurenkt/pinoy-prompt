@@ -430,16 +430,18 @@ export async function transcribe(
   audio: Blob,
   language: AnswerLanguage | 'question' = 'en',
   fetchFn: typeof fetch = (...args) => fetch(...args),
+  /** Given up when this aborts (the tutor's card gone), as well as on the timeout. */
+  signal?: AbortSignal,
 ): Promise<string> {
   const form = new FormData();
   form.append('model', TRANSCRIBE_MODEL);
   if (language !== 'question') form.append('language', language);
   form.append('prompt', TRANSCRIBE_PROMPTS[language]);
   form.append('file', audio, 'answer.wav');
-  const body = await timed(TRANSCRIBE_TIMEOUT_MS, async (signal) => {
+  const body = await timed(TRANSCRIBE_TIMEOUT_MS, async (timeout) => {
     let response: Response;
     try {
-      response = await fetchFn(`${API}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal });
+      response = await fetchFn(`${API}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal: signal ? anySignal(signal, timeout) : timeout });
     } catch (e) {
       throw unreachable(e);
     }
@@ -486,7 +488,8 @@ export function speechCost(text: string): number {
 export type TutorMessage =
   | { role: 'user' | 'assistant'; content: string }
   | { type: 'function_call'; call_id: string; name: string; arguments: string }
-  | { type: 'function_call_output'; call_id: string; output: string };
+  | { type: 'function_call_output'; call_id: string; output: string }
+  | { type: 'reasoning'; id: string; encrypted_content: string; summary: unknown[] };
 
 /** Something the tutor can look up in the app, described as a function. */
 export interface TutorTool {
@@ -512,7 +515,7 @@ export async function askTutor(
   { instructions, messages, tools, lookUp, signal }: { instructions: string; messages: TutorMessage[]; tools: TutorTool[]; lookUp: (name: string, args: unknown) => string; signal?: AbortSignal },
   fetchFn: typeof fetch = (...args) => fetch(...args),
 ): Promise<TutorAnswer> {
-  type Item = { type?: string; call_id?: string; name?: string; arguments?: string; content?: { type?: string; text?: string }[] };
+  type Item = { type?: string; id?: string; call_id?: string; name?: string; arguments?: string; encrypted_content?: string; summary?: unknown[]; content?: { type?: string; text?: string }[] };
   type Answer = { output?: Item[]; usage?: TokenUsage };
   const added: TutorMessage[] = [];
   return timed(TUTOR_TIMEOUT_MS, async (timeout) => {
@@ -531,6 +534,9 @@ export async function askTutor(
             // Out of lookups: answer with what it has.
             tool_choice: round < TUTOR_LOOKUPS ? 'auto' : 'none',
             store: false,
+            // Its thinking comes back sealed, to be handed back with the lookups, so it carries on from it rather than
+            // thinking it all again (nothing is kept at OpenAI to refer to).
+            include: ['reasoning.encrypted_content'],
           },
           fetchFn,
           both,
@@ -539,6 +545,11 @@ export async function askTutor(
       addSpend(tokenCost(TUTOR_MODEL, body.usage));
       const calls = (body.output ?? []).filter((o) => o.type === 'function_call' && o.call_id && o.name);
       if (calls.length && round < TUTOR_LOOKUPS) {
+        for (const r of body.output ?? []) {
+          if (r.type === 'reasoning' && r.id && r.encrypted_content) {
+            added.push({ type: 'reasoning', id: r.id, encrypted_content: r.encrypted_content, summary: r.summary ?? [] });
+          }
+        }
         for (const call of calls) {
           added.push({ type: 'function_call', call_id: call.call_id!, name: call.name!, arguments: call.arguments ?? '{}' });
           let args: unknown = {};
@@ -566,7 +577,8 @@ export async function askTutor(
         .trim();
       if (!said) throw new AiError('other', 'The tutor answered without saying anything.');
       added.push({ role: 'assistant', content: said });
-      return { said, messages: added };
+      // The thinking was for this answer's lookups: the conversation after carries on from what was said.
+      return { said, messages: added.filter((m) => !('type' in m) || m.type !== 'reasoning') };
     }
   });
 }
@@ -590,7 +602,7 @@ export function speechPieces(text: string): string[] {
  * The tutor's answer read aloud, as MP3 bytes. Its sentences are read at once and joined (MP3 frames follow on from
  * each other), so a long answer takes about as long to come as its longest sentence. Sends only the text.
  */
-export async function speakTutor(key: string, text: string, signal?: AbortSignal, fetchFn: typeof fetch = (...args) => fetch(...args)): Promise<ArrayBuffer> {
+export async function speakTutor(key: string, text: string, signal?: AbortSignal, fetchFn: typeof fetch = (...args) => fetch(...args)): Promise<ArrayBuffer[]> {
   return timed(SPEECH_TIMEOUT_MS, async (timeout) => {
     const both = signal ? anySignal(signal, timeout) : timeout;
     const read = async (piece: string) => {
@@ -601,21 +613,18 @@ export async function speakTutor(key: string, text: string, signal?: AbortSignal
         fetchFn,
         both,
       );
+      let bytes: ArrayBuffer;
       try {
-        return new Uint8Array(await response.arrayBuffer());
+        bytes = await response.arrayBuffer();
       } catch (e) {
         throw unreachable(e);
       }
+      // Counted as each piece comes, as OpenAI bills it even if another piece fails.
+      addSpend(speechCost(piece));
+      return bytes;
     };
-    const parts = await Promise.all(speechPieces(text).map(read));
-    addSpend(speechCost(text));
-    const joined = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-    let at = 0;
-    for (const part of parts) {
-      joined.set(part, at);
-      at += part.length;
-    }
-    return joined.buffer;
+    // In order, to be decoded one by one and played as one (playAudio): joined as bytes, not every browser reads past the first.
+    return Promise.all(speechPieces(text).map(read));
   });
 }
 

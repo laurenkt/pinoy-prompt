@@ -176,7 +176,7 @@ async function askTutor(page, answer) {
           messages: [],
         };
       },
-      speakTutor: async () => new ArrayBuffer(0),
+      speakTutor: async () => [],
       listeningSound: () => {},
       playAudio: async () => {},
     });

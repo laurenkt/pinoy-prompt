@@ -1229,6 +1229,23 @@ p {
   height: 48px;
 }
 
+/* A conversation tucked away into the "?": a dot on it, tapped to bring the bubble back out. */
+.tutor-btn {
+  position: relative;
+}
+
+.tutor-btn.tucked::after {
+  content: '';
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--saffron);
+  border: 2px solid var(--ink);
+}
+
 /* At the right of the feedback or the answer, which keep their text clear of it. */
 .feedback.has-tutor,
 .answer.has-tutor {
@@ -1256,6 +1273,18 @@ p {
   padding-right: 56px;
 }
 
+/* Otherwise in the corner of what's shown with the answer (a pattern's meaning, or its question). */
+.has-tutor.tutor-corner {
+  position: relative;
+  padding-right: 56px;
+}
+
+.has-tutor.tutor-corner > .tutor-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
 .panel:has(> .tutor-bubble:not([hidden])) {
   position: relative;
 }
@@ -1271,9 +1300,10 @@ p {
   background: var(--cream);
   color: var(--on-accent);
   border: var(--outline);
-  border-radius: 26px;
+  border-radius: 24px;
   box-shadow: var(--shadow-big);
-  padding: 14px 8px 14px 18px;
+  padding: 14px 14px 14px 18px;
+  cursor: pointer;
   font-size: 0.95rem;
   font-weight: 600;
   transform-origin: calc(100% - var(--tail, 34px)) 0;
@@ -1285,6 +1315,12 @@ p {
 
 .tutor-bubble.opening {
   animation: tutor-pop 0.2s cubic-bezier(0.3, 1.4, 0.6, 1);
+}
+
+/* Shrinks back into the "?" as it's tucked away. */
+.tutor-bubble.tucking {
+  animation: tutor-tuck 0.16s ease-in forwards;
+  pointer-events: none;
 }
 
 .tutor-bubble[hidden] {
@@ -1318,17 +1354,18 @@ p {
   }
 }
 
-.tutor-close {
-  position: absolute;
-  top: 10px;
-  right: 10px;
+@keyframes tutor-tuck {
+  to {
+    transform: scale(0.2);
+    opacity: 0;
+  }
 }
 
 .tutor-log {
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-right: 52px;
-  min-height: 44px;
+  padding-right: 4px;
+  min-height: 24px;
 }
 
 .tutor-log p {
@@ -1399,6 +1436,7 @@ p {
 @media (prefers-reduced-motion: reduce) {
   .tutor-btn.listening,
   .tutor-bubble.opening,
+  .tutor-bubble.tucking,
   .tutor-status .dots i {
     animation: none;
   }
