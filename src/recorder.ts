@@ -19,6 +19,8 @@ const meter = (rms: number) => Math.min(1, rms * 8);
 const TRAILING_SILENCE_MS = 900;
 /** Never record longer than this, counted from when the microphone gave sound (it may be reopened first: SIGNAL_WAIT_MS). */
 export const MAX_RECORDING_MS = 7000;
+/** A take held to talk (`held`) is a question, which can run longer than a word; this long at most. */
+export const MAX_HELD_MS = 30_000;
 /**
  * A working microphone never gives exact silence: there's always some hiss. iOS can hand back a stream
  * that looks live but gives only zeros (after the audio session changed under it, or an interruption),
@@ -55,6 +57,11 @@ export interface RecorderEvents {
   onSpeech?: () => void;
   /** The microphone gave no sound and has been opened afresh, so anything said so far wasn't heard. */
   onRestart?: () => void;
+  /**
+   * Held to talk (the tutor's button): the take runs until stop(), not stopping by itself after a pause, up to
+   * MAX_HELD_MS rather than MAX_RECORDING_MS, since a question can have a pause in it.
+   */
+  held?: boolean;
 }
 
 export interface Take {
@@ -221,7 +228,8 @@ function closeRecorder(): void {
 }
 
 /** Start recording. Asks for the microphone if it hasn't been allowed yet. */
-export function record({ onLevel, onListening, onSpeech, onRestart }: RecorderEvents = {}): Recording {
+export function record({ onLevel, onListening, onSpeech, onRestart, held = false }: RecorderEvents = {}): Recording {
+  const maxMs = held ? MAX_HELD_MS : MAX_RECORDING_MS;
   let finish: () => void = () => {};
   let cancelled = false;
   // stop() can come before the microphone is open (e.g. during the permission prompt).
@@ -285,7 +293,7 @@ export function record({ onLevel, onListening, onSpeech, onRestart }: RecorderEv
       // The time limit runs on a timer too, in case the audio never starts flowing.
       const startLimit = () => {
         clearTimeout(limit);
-        limit = setTimeout(() => finish(), MAX_RECORDING_MS + 500);
+        limit = setTimeout(() => finish(), maxMs + 500);
       };
       const end = () => {
         done = true;
@@ -378,7 +386,7 @@ export function record({ onLevel, onListening, onSpeech, onRestart }: RecorderEv
         } else if (heardSpeech) {
           silentMs += blockMs;
         }
-        if ((heardSpeech && silentMs >= TRAILING_SILENCE_MS) || elapsedMs >= MAX_RECORDING_MS) finish();
+        if ((!held && heardSpeech && silentMs >= TRAILING_SILENCE_MS) || elapsedMs >= maxMs) finish();
       };
       source.connect(processor);
       // Some browsers only run the processor while it's connected to an output.

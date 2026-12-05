@@ -156,6 +156,19 @@ export async function playUrl(url: string): Promise<void> {
   }
 }
 
+/**
+ * Play audio given as bytes (the tutor's spoken answer), as playUrl plays a recording: stop() and the sound switch
+ * reach it, and screens see it as speaking(). Resolves once it has started, or couldn't.
+ */
+export async function playAudio(bytes: ArrayBuffer, type = 'audio/mpeg'): Promise<void> {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  try {
+    await playUrl(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 /** Play a clip unless stop() came first: whether it played, false if it couldn't load or start. */
 async function playClip(url: string, mine: number, tapped: number, report: (ms: number | null) => void): Promise<boolean> {
   // Made or resumed now, inside the tap, as the clip may only be ready after it.

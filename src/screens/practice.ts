@@ -4,6 +4,7 @@ import { answerLanguageOf, exactAnswer, judgeMeaning, type AnswerLanguage, type 
 import { AiError, askOpenAi, errorText, getApiKey, transcribe } from '../openai';
 import { everyWordSaid, judge } from '../phonetics';
 import { askWithPicture } from '../pictures';
+import type { TutorCard } from '../tutor';
 import { RecordError, toWav, type Recording } from '../recorder';
 import { DRILL_GAP, DRILL_MIN_WORDS, askAs, canDrill, distractors, afterDrillAnswer, drillKey, drillNote, noteDrillAnswer, noteDrillRepeat, drillOdds, pickDrillCard, setDrillNote, shuffle, typing, type DrillNote, type DrillRepeat } from '../session';
 import { canPlay, chime, play, preload, stop } from '../speech';
@@ -12,6 +13,7 @@ import { continueButton, countdown, holdOnTap, previousButton, type Countdown } 
 import { promptBlock, guideAnswer, guideFeedback, guideFormats, guideQuestion, guideQuestionView, sentenceClip, type CardBack, type GuideFormat, type GuideQuestion } from './guide-question';
 import { cardBack } from './card-back';
 import { quietToggle } from './quiet';
+import { placeTutor, tutorAvailable, tutorFor, type Tutor } from './tutor';
 import { askForMicrophone, defaultDeps, isRight, micWaiting, needsMicrophone, PROBLEMS, speakPanel, targets, type SpeakDeps, type SpeakPanel } from './speak';
 
 /**
@@ -161,6 +163,8 @@ export function practiceScreen(
   /** What was picked on the question before; null when there's nothing to look back at (a spoken question has no pick). */
   let previousPick: string | null = null;
   let lookingBack = false;
+  /** The tutor on the answered question on screen, while that question is: another question starts afresh. */
+  let tutor: { q: Question; tutor: Tutor } | null = null;
   /** The question whose memory is open: none to begin with, so a card's rating stays out of sight until asked for. */
   let memoryFor: Question | null = null;
   /** Set as a question moves on by itself, so the next one doesn't take focus: an Enter meant for Next would answer it. */
@@ -633,6 +637,8 @@ export function practiceScreen(
   /** Next question, keeping this one and its pick to look back at. */
   function advance(): void {
     hold();
+    // Whatever was playing goes with the question, the tutor's answer too.
+    stop();
     stopListening();
     settle(spokenRight);
     done++;
@@ -705,13 +711,46 @@ export function practiceScreen(
   }
 
   function draw(): void {
+    // Neither of these has a question on screen, so a tutor still about one goes.
+    if (!current || waiting) {
+      tutor?.tutor.dispose();
+      tutor = null;
+    }
     if (!current) root.replaceChildren(tooFew());
     // An answer said into the box goes to OpenAI only on a listening or recall question, and with a key to send it.
     else if (waiting) root.replaceChildren(h('div', { class: 'session' }, ...header(), micWaiting((modes().includes('listen') || modes().includes('recall')) && hearMeaning() !== null)));
-    else if (lookingBack && previous && previousPick !== null) root.replaceChildren(questionView(previous, previousPick));
-    else root.replaceChildren(questionView(current, picked));
+    else if (lookingBack && previous && previousPick !== null) root.replaceChildren(withTutor(questionView(previous, previousPick), previous, previousPick));
+    else root.replaceChildren(withTutor(questionView(current, picked), current, picked));
     if (!autoMoved) root.querySelector<HTMLElement>('[data-autofocus]')?.focus({ preventScroll: true });
     autoMoved = false;
+  }
+
+  /**
+   * A question has the tutor's "?", shown once it's answered, while the mic and sound are on (not Speak, whose results
+   * have their own coaching); anything else lets the last one go.
+   */
+  function withTutor(view: HTMLElement, q: Question, pick: string | null): HTMLElement {
+    if (q.mode === 'speak' || !tutorAvailable(app.progress)) {
+      tutor?.tutor.dispose();
+      tutor = null;
+      return view;
+    }
+    if (tutor?.q !== q) {
+      tutor?.tutor.dispose();
+      // Read as the question is asked, so it's always the answer given, never the null from before it.
+      tutor = { q, tutor: tutorFor(app.progress, app.now, () => askedAbout(q, (q === current ? picked : previousPick) ?? ''), { onPress: hold }) };
+    }
+    placeTutor(view, tutor.tutor, pick !== null);
+    return view;
+  }
+
+  /** How a question was asked and answered, for the tutor. */
+  function askedAbout(q: Question, pick: string): TutorCard {
+    const right = pick === answerOf(q);
+    if (right) return { card: q.card, way: q.mode, right };
+    // A wrong pick is a card (or a guide's answer); a typed one is what was typed.
+    const wrong = q.guide ? pick : q.typed ? q.answer : (q.choices.find((c) => c.id === pick)?.[answerLanguage(q)] ?? undefined);
+    return { card: q.card, way: q.mode, right, answer: wrong || undefined };
   }
 
   /** Before there are words enough to drill, a page saying so. */

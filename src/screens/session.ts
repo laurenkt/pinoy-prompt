@@ -34,6 +34,8 @@ import { continueButton, countdown, holdOnTap, previousButton, type Countdown } 
 import { drillPrompt, gapLine, guideAnswer, guideBody, guideFeedback, guideQuestion, guideQuestionView, sentenceClip, type GuideQuestion } from './guide-question';
 import { burnDownChart, noteLeft, settleLeft, startBurnDown, type BurnDown } from './burn-down';
 import { quietToggle } from './quiet';
+import { placeTutor, tutorAvailable, tutorFor, type Tutor } from './tutor';
+import type { TutorCard } from '../tutor';
 
 type Phase = 'topic-intro' | 'intro' | 'quiz' | 'feedback' | 'front' | 'back' | 'missed' | 'set-done' | 'caught-up' | 'done';
 
@@ -50,6 +52,8 @@ const PRAISE = ['Magaling!', 'Galing!', 'Tama!', 'Ayos!'];
 const UNANSWERED: Phase[] = ['topic-intro', 'intro', 'quiz', 'front', 'set-done', 'caught-up', 'done'];
 /** Phases a card is left in once answered, which it can be looked back at in from the next one. */
 const ANSWERED: Phase[] = ['feedback', 'back', 'missed'];
+/** A card being asked or answered, which can have the tutor's "?" (shown once it's answered). */
+const ASKING: Phase[] = ['quiz', 'front', ...ANSWERED];
 
 /**
  * A study session. With a list of steps it works through them and finishes;
@@ -89,6 +93,8 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
   let autoMoved = false;
   /** While looking back, the card to return to. */
   let reviewing: Shown | null = null;
+  /** The tutor on the answered card, for as long as that question is on screen: a new one starts afresh. */
+  let tutor: { step: Step; card: Card; tutor: Tutor } | null = null;
 
   /** Everything that makes up the card on screen. */
   type Shown = ReturnType<typeof snapshot>;
@@ -433,10 +439,43 @@ export function sessionScreen(app: App, steps: Step[] | null, title?: string): H
       ...(open && breakdownOpen && due().set ? [breakdown()] : []),
       // Not over the summary, which has its own numbers.
       ...(burn && phase !== 'done' ? [burnDownChart(burn)] : []),
-      h('div', { class: 'session-body' }, previous && !reviewing && UNANSWERED.includes(phase) && previousButton(lookBack), body()),
+      h('div', { class: 'session-body' }, previous && !reviewing && UNANSWERED.includes(phase) && previousButton(lookBack), withTutor(body())),
     );
     if (!autoMoved) root.querySelector<HTMLElement>('[data-autofocus]')?.focus({ preventScroll: true });
     autoMoved = false;
+  }
+
+  /**
+   * A question has the tutor's "?", shown once it's answered, while the mic and sound are on; any other view lets the
+   * last one go.
+   */
+  function withTutor(view: HTMLElement): HTMLElement {
+    const c = card;
+    const s = step;
+    if (!c || !s || !ASKING.includes(phase) || !tutorAvailable(app.progress)) {
+      tutor?.tutor.dispose();
+      tutor = null;
+      return view;
+    }
+    if (tutor?.step !== s || tutor.card !== c) {
+      tutor?.tutor.dispose();
+      tutor = { step: s, card: c, tutor: tutorFor(app.progress, app.now, () => asked(c, s), { onPress: hold }) };
+    }
+    placeTutor(view, tutor.tutor, ANSWERED.includes(phase));
+    return view;
+  }
+
+  /** How the card on screen was asked and how it went, for the tutor. */
+  function asked(c: Card, s: Step): TutorCard {
+    const way = s.way ?? 'read';
+    if (phase !== 'feedback') return { card: c, way, right: phase === 'missed' ? false : null };
+    if (!isVocab(c)) {
+      const right = guide !== null && picked === guideAnswer(guide);
+      return { card: c, way, right, answer: right || picked === null ? undefined : picked };
+    }
+    const right = picked === c.id;
+    const wrong = right || picked === null ? undefined : getCard(picked);
+    return { card: c, way, right, answer: wrong ? (format === 'recall' ? wrong.tl : wrong.en) : undefined };
   }
 
   function body(): HTMLElement {

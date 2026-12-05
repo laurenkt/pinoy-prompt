@@ -150,6 +150,46 @@ async function speakResult(page, mistakes, stress = false) {
   if (!mistakes) await page.waitForSelector('.dial .icon', { timeout: 1000 });
 }
 
+/**
+ * Ask the tutor on the answered card on screen (see 'study-tutor'), with stand-ins for the key, the microphone and
+ * OpenAI: the "?" held, a question heard, and a short answer about the card.
+ */
+async function askTutor(page, answer) {
+  await page.evaluate(async () => {
+    const { browserTutorDeps } = await import('/src/screens/tutor.ts');
+    const samples = new Float32Array(16000);
+    Object.assign(browserTutorDeps, {
+      key: () => 'sk-screenshot-0000000000000000000000',
+      recordingSupported: () => true,
+      microphoneAllowed: () => true,
+      record: ({ onListening }) => {
+        setTimeout(() => onListening?.(), 50);
+        let done;
+        const audio = new Promise((resolve) => (done = resolve));
+        return { audio, stop: () => done({ samples, speech: true }), cancel: () => done({ samples, speech: false }) };
+      },
+      transcribe: async () => 'How is this different from papunta?',
+      askTutor: async (_key, { instructions }) => {
+        const [, tl, en] = instructions.match(/The card: (.+?) = (.+?)(?: \(said|\.)/) ?? [, 'pumunta', 'to go'];
+        return {
+          said: `"${tl}" is the word itself, ${en}. "Papunta" is the on-my-way version: "Papunta na ako", I'm heading there now.`,
+          audio: null,
+          messages: [],
+        };
+      },
+      playAudio: async () => {},
+    });
+  });
+  // Answered once the stand-ins are in, as the card reads them as it's drawn.
+  await answer(page);
+  const box = await page.locator('.tutor-btn').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(600);
+  await page.mouse.up();
+  await page.waitForSelector('.tutor-says');
+}
+
 /** How to reach each screen from Home. */
 const SCREENS = {
   home: async () => {},
@@ -300,6 +340,13 @@ const SCREENS = {
       await ((await page.$('.choice:not(:disabled)')) ?? (await page.$('.panel .btn.big')) ?? (await page.$('.btn.continue')))?.click();
     }
     await page.click('.rate-again');
+  },
+  // The tutor asked about a card rated Again in Study, and about a wrong pick in Drills.
+  'study-tutor': async (page) => {
+    await askTutor(page, SCREENS['study-wrong']);
+  },
+  'drills-tutor': async (page) => {
+    await askTutor(page, SCREENS['drills-wrong']);
   },
   // A spoken attempt's results, from a drill round asking only to speak, with stand-ins for the microphone and
   // the speech model that hear the word with a vowel and a consonant off.
