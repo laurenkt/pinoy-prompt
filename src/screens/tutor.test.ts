@@ -100,6 +100,8 @@ describe('the tutor', () => {
     expect(tutor.bubble.hidden).toBe(true);
     elapse();
     expect(tutor.bubble.textContent).toContain('Getting the mic ready');
+    // Not lit as listening until the microphone gives sound.
+    expect(tutor.button.classList.contains('listening')).toBe(false);
     expect(deps.listeningSound).not.toHaveBeenCalled();
     takes[0].events.onListening!();
     // A sound as it starts listening, so the learner needn't look.

@@ -1228,10 +1228,15 @@ p {
   stroke-width: 3;
 }
 
+/* Flat while held too, as the play buttons are (not .icon-btn's pressed look). */
+.tutor-btn:active {
+  transform: none;
+  box-shadow: none;
+}
+
 /* Listening: lit magenta, a recording light, and breathing as a playing word's button does. */
 .tutor-btn.listening {
   background: var(--magenta);
-  color: var(--cream);
   animation: audio-playing 0.8s ease-in-out infinite alternate;
 }
 
@@ -1258,10 +1263,14 @@ p {
   position: relative;
 }
 
-/* Centred on the feedback's height, which is a little more than the "?"'s, so a one-line answer sits level with it. */
+/* Centred on the feedback's height, a little more than the "?"'s, so a one-line answer sits level with it. */
 .feedback.has-tutor {
   padding-block: 20px;
   padding-right: 70px;
+}
+
+.panel.missed > .feedback.has-tutor {
+  padding-block: 14px;
 }
 
 .feedback.has-tutor > .tutor-btn {
