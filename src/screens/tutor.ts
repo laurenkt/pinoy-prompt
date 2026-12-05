@@ -181,13 +181,18 @@ export function tutorFor(
     bubble.style.setProperty('--tail', `${p.right - (b.left + b.width / 2)}px`);
     // What it lies over is set aside while it's out, rather than left peeking past its edges (the rest of a card, half
     // a line of text); what the learner still needs (the ratings, a button) stays.
-    const r = bubble.getBoundingClientRect();
+    // Its laid-out box, not as drawn: it may be mid-way through popping out (scaled).
+    const top = p.top + panel.clientTop + bubble.offsetTop;
+    const r = { top, bottom: top + bubble.offsetHeight };
     for (const x of covered(panel)) {
-      const needed = [...x.el.querySelectorAll('button, a, input, textarea, select')].some((e) => !e.closest('.audio-group'));
-      // Only what it lies over much of: one it just overlaps the edge of stays, as a card under a card would.
+      // Needed: something to press or fill in, beyond play buttons and choices already answered (disabled).
+      const needed = [...x.el.querySelectorAll('button:not(:disabled), a, input:not(:disabled), textarea, select')].some((e) => !e.closest('.audio-group'));
+      // Only what little would be left showing of: one it just overlaps the edge of stays, as a card under a card
+      // would, and so does a tall one mostly clear of it. (Hidden from screen readers too meanwhile, which the
+      // bubble's own words, a live region, make up for.)
       const over = Math.min(r.bottom, x.bottom) - Math.max(r.top, x.top);
       const left = x.bottom - x.top - over;
-      if (over > 0 && (over >= (x.bottom - x.top) * 0.4 || left < 40) && !needed) {
+      if (over > 0 && (left < 40 || (over >= (x.bottom - x.top) * 0.4 && left < 80)) && !needed) {
         x.el.classList.add('tutor-under');
         under.push(x.el);
       }
@@ -493,6 +498,8 @@ export function placeTutor(view: HTMLElement, tutor: Tutor, answered: boolean): 
   // In the new panel straight away, so an open bubble doesn't blink out as the view is redrawn.
   const panel = view.classList.contains('panel') ? view : view.querySelector('.panel');
   if (panel && !tutor.bubble.hidden) panel.prepend(tutor.bubble);
-  // Laid over the panel once the view is on screen, where the "?" can be measured.
-  requestAnimationFrame(() => tutor.place());
+  // Laid over the panel where the "?" can be measured: now if the view is on screen (a redraw), so nothing under it
+  // shows for a frame, else once it is.
+  if (view.isConnected) tutor.place();
+  else requestAnimationFrame(() => tutor.place());
 }

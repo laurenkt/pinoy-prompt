@@ -296,23 +296,34 @@ describe('the tutor', () => {
     const tutor = tutorOn(deps);
     const panel = document.createElement('div');
     panel.className = 'panel';
-    const [spot, hook, card, ratings] = ['spot', 'hook', 'card', 'ratings'].map((c) => Object.assign(document.createElement('div'), { className: c }));
+    const [spot, hook, card, ratings, word] = ['spot', 'hook', 'card', 'ratings', 'word'].map((c) => Object.assign(document.createElement('div'), { className: c }));
     ratings.append(document.createElement('button'));
+    // Play buttons don't count as needed: under the bubble they can't be reached anyway.
+    word.append(Object.assign(document.createElement('div'), { className: 'audio-group' }));
+    word.firstElementChild!.append(document.createElement('button'));
     spot.append(tutor.button);
-    panel.append(spot, hook, card, ratings);
+    panel.append(spot, hook, card, ratings, word);
     document.body.replaceChildren(panel);
-    // The bubble from 100 to 200; the hook mostly under it, the card only its top edge, the ratings half.
-    const rects = new Map<Element, [number, number]>([[panel, [0, 600]], [tutor.button, [40, 84]], [hook, [150, 230]], [card, [190, 320]], [ratings, [100, 300]]]);
+    // The bubble laid out from 100 to 200 (as drawn, it may be scaled mid-pop); the hook mostly under it, the card
+    // only its top edge, the ratings half, the word with its play buttons nearly all.
+    const rects = new Map<Element, [number, number]>([[panel, [0, 600]], [tutor.button, [40, 84]], [hook, [150, 230]], [card, [190, 320]], [ratings, [100, 300]], [word, [120, 210]]]);
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-      const [top, bottom] = this === tutor.bubble ? [100, 200] : (rects.get(this) ?? [0, 0]);
+      const [top, bottom] = this === tutor.bubble ? [130, 160] : (rects.get(this) ?? [0, 0]);
       return { top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON() {} } as DOMRect;
     });
+    vi.spyOn(tutor.bubble, 'offsetTop', 'get').mockReturnValue(100);
+    vi.spyOn(tutor.bubble, 'offsetHeight', 'get').mockReturnValue(100);
     await hold(tutor.button);
     expect(hook.classList.contains('tutor-under')).toBe(true);
     expect(card.classList.contains('tutor-under')).toBe(false);
     expect(ratings.classList.contains('tutor-under')).toBe(false);
-    // Back once it's tucked away.
+    expect(word.classList.contains('tutor-under')).toBe(true);
+    // Back once it's tucked away, and once the card goes.
     tutor.bubble.click();
+    expect(hook.classList.contains('tutor-under')).toBe(false);
+    await hold(tutor.button, 100);
+    expect(hook.classList.contains('tutor-under')).toBe(true);
+    tutor.dispose();
     expect(hook.classList.contains('tutor-under')).toBe(false);
   });
 
