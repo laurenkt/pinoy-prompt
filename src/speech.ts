@@ -171,8 +171,13 @@ export async function playAudio(pieces: ArrayBuffer[]): Promise<void> {
   const mine = generation;
   try {
     const load = async () => {
-      const buffers = await Promise.all(pieces.map((p) => decodeClip(p)));
+      // Up to a piece that won't decode: what came before it still plays.
+      const decoded = await Promise.allSettled(pieces.map((p) => decodeClip(p)));
+      const failed = decoded.findIndex((d) => d.status === 'rejected');
+      const buffers = decoded.slice(0, failed < 0 ? undefined : failed).map((d) => (d as PromiseFulfilledResult<AudioBuffer>).value);
+      if (!buffers.length) throw new Error('Nothing decoded');
       const rate = buffers[0].sampleRate;
+      // One channel: the tutor's voice comes mono.
       const joined = audioContext().createBuffer(1, buffers.reduce((n, b) => n + b.length, 0), rate);
       const out = joined.getChannelData(0);
       let at = 0;

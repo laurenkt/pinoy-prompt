@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./clips.json', () => ({ default: { Salamat: ['salamat-1a2b'], Opo: ['opo-a1-marin', 'opo-b2-cedar'], Sige: ['sige-c3-marin', 'sige-d4-cedar'], Oo: ['oo-3c4d'], Paalam: ['paalam-5e6f'], 'Kumusta?': ['kumusta-7a8b'] } }));
 
 const { audioBusy, holdAudio, IDLE_SUSPEND_MS, KEEP_DECODED, loadClip, playLive, WAKE_SECONDS } = await import('./audio-engine');
-const { canPlay, chime, clickSamples, tick, clipUrl, lastStartDelay, play, preload, setMuted, speaking, stop, voiceQuality } = await import('./speech');
+const { canPlay, chime, clickSamples, tick, clipUrl, lastStartDelay, play, playAudio, preload, setMuted, speaking, stop, voiceQuality } = await import('./speech');
 
 interface FakeSource {
   buffer: { duration: number } | null;
@@ -107,6 +107,43 @@ afterEach(() => {
   stop();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("the tutor's answer", () => {
+  /** Each piece of bytes decodes to as many samples as it has bytes, each sample its first byte. */
+  function decodeBytes(this: FakeContext, bytes: ArrayBuffer) {
+    const view = new Uint8Array(bytes);
+    if (!view.length) return Promise.reject(new Error('bad audio'));
+    const data = new Float32Array(view.length).fill(view[0]);
+    return Promise.resolve({ sampleRate: 24000, length: data.length, duration: data.length / 24000, getChannelData: () => data });
+  }
+
+  it('plays its pieces as one sound, in order, through the shared context', async () => {
+    vi.spyOn(FakeContext.prototype, 'decodeAudioData').mockImplementation(decodeBytes as never);
+    await playAudio([new Uint8Array([1, 1]).buffer, new Uint8Array([2, 2, 2]).buffer]);
+    expect(sources).toHaveLength(1);
+    const joined = sources[0].buffer as unknown as { getChannelData(): Float32Array };
+    expect([...joined.getChannelData()]).toEqual([1, 1, 2, 2, 2]);
+    expect(speaking()).toBe(true);
+  });
+
+  it('plays what came before a piece that would not decode', async () => {
+    vi.spyOn(FakeContext.prototype, 'decodeAudioData').mockImplementation(decodeBytes as never);
+    await playAudio([new Uint8Array([1]).buffer, new ArrayBuffer(0), new Uint8Array([3]).buffer]);
+    const joined = sources[0].buffer as unknown as { getChannelData(): Float32Array };
+    expect([...joined.getChannelData()]).toEqual([1]);
+  });
+
+  it('is stopped like a word, and plays nothing stopped while it decodes', async () => {
+    vi.spyOn(FakeContext.prototype, 'decodeAudioData').mockImplementation(decodeBytes as never);
+    const playing = playAudio([new Uint8Array([1]).buffer]);
+    stop();
+    await playing;
+    expect(sources).toHaveLength(0);
+    await playAudio([new Uint8Array([1]).buffer]);
+    stop();
+    expect(sources[0].stopped).toBe(true);
+  });
 });
 
 describe('clips', () => {

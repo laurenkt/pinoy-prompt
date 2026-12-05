@@ -599,8 +599,9 @@ export function speechPieces(text: string): string[] {
 }
 
 /**
- * The tutor's answer read aloud, as MP3 bytes. Its sentences are read at once and joined (MP3 frames follow on from
- * each other), so a long answer takes about as long to come as its longest sentence. Sends only the text.
+ * The tutor's answer read aloud, as MP3 pieces in order (a sentence or two each), to be played one after the other
+ * (playAudio). They're read at once, so a long answer takes about as long to come as its longest piece. Sends only
+ * the text.
  */
 export async function speakTutor(key: string, text: string, signal?: AbortSignal, fetchFn: typeof fetch = (...args) => fetch(...args)): Promise<ArrayBuffer[]> {
   return timed(SPEECH_TIMEOUT_MS, async (timeout) => {

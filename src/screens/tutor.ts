@@ -13,13 +13,14 @@ import { TUTOR_TOOLS, tutorInstructions, tutorLookUp, type TutorCard } from '../
 import { h, icon } from '../ui';
 import { PROBLEMS } from './speak';
 
-/** A press shorter than this was a tap, not a question: the bubble says to hold it. */
-export const MIN_HOLD_MS = 450;
 /**
- * How long the "?" is held before the microphone opens: let go sooner, it was a tap, which opens or tucks away the
- * conversation without opening the microphone or stopping the tutor's voice.
+ * A press shorter than this was a tap, not a question: it opens or tucks away the conversation (or says how to ask),
+ * and never stops the tutor's voice or gives up an answer on its way. The microphone starts opening as the "?" goes
+ * down all the same, inside the learner's touch, as iOS needs (recorder.ts).
  */
-export const TAP_MS = 250;
+export const TAP_MS = 400;
+/** How long a tucked-away bubble takes to shrink into the "?", at most (its animation, or none, can end it sooner). */
+const TUCK_MS = 300;
 
 export interface TutorDeps {
   key(): string | null;
@@ -101,7 +102,6 @@ export function tutorFor(
   const messages: TutorMessage[] = [];
   let status: Status = { kind: 'idle' };
   let recording: Recording | null = null;
-  let pressedAt = 0;
   let gone = false;
   let asking: AbortController | null = null;
   /** The learner tucked the bubble away; a tap on the "?" brings it out again, and so does a new question. */
@@ -109,6 +109,11 @@ export function tutorFor(
   /** The "?" is down: a tap until TAP_MS, then a question (`waiting` cancels the wait). */
   let down = false;
   let waiting: (() => void) | null = null;
+  /** Past TAP_MS: the press is a question, and the microphone listening (`heard`) says so. */
+  let committed = false;
+  let heard = false;
+  /** Pressed while the tutor thinks: only a tap, to bring out or tuck away the bubble. */
+  let tapOnly = false;
 
   const button: HTMLButtonElement = h(
     'button',
@@ -123,15 +128,29 @@ export function tutorFor(
     icon('ask'),
   );
   const log = h('div', { class: 'tutor-log', role: 'log', 'aria-live': 'polite' });
-  // A tap on the bubble tucks it back into the "?", as the "?" does when tapped.
-  const bubble = h('div', { class: 'tutor-bubble', hidden: true, onclick: () => tuck() }, log);
-  bubble.addEventListener('animationend', () => {
+  // A tap on the bubble tucks it back into the "?", as the "?" does when tapped; not one that selects its words.
+  const bubble = h('div', {
+    class: 'tutor-bubble',
+    hidden: true,
+    onclick: () => {
+      if (!getSelection()?.isCollapsed) return;
+      tuck();
+    },
+  }, log);
+  /** Done shrinking: hidden now. */
+  function tucked(): void {
+    if (!bubble.classList.contains('tucking')) return;
+    bubble.classList.remove('tucking');
+    bubble.hidden = true;
+    draw();
+  }
+  const ended = (e: Event) => {
+    if (e.target !== bubble) return;
     bubble.classList.remove('opening');
-    if (bubble.classList.contains('tucking')) {
-      bubble.classList.remove('tucking');
-      draw();
-    }
-  });
+    tucked();
+  };
+  bubble.addEventListener('animationend', ended);
+  bubble.addEventListener('animationcancel', ended);
 
   /** Put the conversation away into the "?", its voice stopped; a tap on the "?" brings it out again. */
   function tuck(): void {
@@ -185,7 +204,11 @@ export function tutorFor(
       bubble.classList.add('tucking');
       // Hidden once it has shrunk (animationend), or now where nothing animates (reduced motion, a test).
       const name = getComputedStyle(bubble).animationName;
-      if (name && name !== 'none') return;
+      if (name && name !== 'none') {
+        // And in any case by then, should the animation never end (taken off the page midway).
+        deps.after(TUCK_MS, tucked);
+        return;
+      }
       bubble.classList.remove('tucking');
     }
     if (bubble.classList.contains('tucking')) {
@@ -207,14 +230,22 @@ export function tutorFor(
     draw();
   }
 
-  /** The "?" goes down: a tap or a question, which only TAP_MS says. */
+  /**
+   * The "?" goes down: a tap or a question, which only TAP_MS says. The microphone starts opening now, inside the touch,
+   * but nothing the learner hears changes until it's a question.
+   */
   function press(): void {
-    if (gone || down || recording || status.kind === 'thinking') return;
+    // Down still from a release that never came (the key let go elsewhere): this is a new press.
+    if (down && !waiting && !recording && !tapOnly) down = false;
+    if (gone || down || recording) return;
     down = true;
-    pressedAt = performance.now();
+    onPress?.();
+    if (status.kind === 'thinking') {
+      tapOnly = true;
+      return;
+    }
     // The phone's own question about the microphone comes now, over this press, rather than in the middle of the next.
     if (!deps.microphoneAllowed()) {
-      onPress?.();
       show({ kind: 'note', text: 'Allow the microphone, then hold the ? and ask your question.' });
       // As askForMicrophone (speak.ts) asks for a round: false is the card gone meanwhile, a throw is refused.
       deps.askMicrophone().then(
@@ -223,76 +254,106 @@ export function tutorFor(
       );
       return;
     }
-    waiting = deps.after(TAP_MS, listen);
-  }
-
-  /** Held past a tap: open the microphone for a question. */
-  function listen(): void {
-    waiting = null;
-    if (gone || !down || recording) return;
-    onPress?.();
-    closed = false;
-    // The tutor's last answer (or the card's word) stops for the new question, and an answer still on its way is given up.
-    asking?.abort();
-    stop();
     deps.wakeAudio();
-    show({ kind: 'starting' });
-    recording = deps.record({
+    committed = false;
+    heard = false;
+    const mine = deps.record({
       held: true,
       onListening: () => {
-        if (!recording) return;
-        deps.listeningSound();
-        show({ kind: 'listening' });
+        if (recording !== mine) return;
+        heard = true;
+        if (committed) listening();
       },
     });
-    const mine = recording;
+    recording = mine;
     void mine.audio.then(
       (take) => {
-        if (recording === mine) recording = null;
-        if (gone || status.kind === 'idle' || status.kind === 'note') return;
+        // A take let go (a tap, a cancel) is already done with.
+        if (recording !== mine) return;
+        recording = null;
+        if (gone) return;
         if (!take.speech) return show({ kind: 'note', text: "I didn't hear a question. Hold the ? while you ask, then let go." });
         void ask(take.samples);
       },
       (e) => {
-        if (recording === mine) recording = null;
+        if (recording !== mine) return;
+        recording = null;
         show({ kind: 'note', text: e instanceof RecordError ? PROBLEMS[e.problem] : 'Something went wrong with the microphone. Try again.' });
       },
     );
+    waiting = deps.after(TAP_MS, commit);
   }
 
-  /** The "?" comes up: a tap opens or tucks away the conversation (or says how to ask); a hold sends the question. */
+  /** Held past a tap: it's a question. */
+  function commit(): void {
+    waiting = null;
+    if (gone || !down || !recording) return;
+    committed = true;
+    closed = false;
+    // The tutor's last answer (or the card's word) stops for the new question, and an answer still on its way is given up.
+    asking?.abort();
+    stop();
+    if (heard) listening();
+    else show({ kind: 'starting' });
+  }
+
+  function listening(): void {
+    deps.listeningSound();
+    show({ kind: 'listening' });
+  }
+
+  /** Throw the take away: a tap, or a press given up. */
+  function drop(): void {
+    waiting?.();
+    waiting = null;
+    const mine = recording;
+    recording = null;
+    mine?.cancel();
+  }
+
+  /** A tap on the "?": brings out the conversation, or tucks it away, or with none yet says how to ask. */
+  function tap(): void {
+    if (!turns.length && status.kind !== 'thinking') return show({ kind: 'note', text: 'Hold the ? while you ask your question, then let go.' });
+    if (closed || bubble.hidden) {
+      closed = false;
+      return draw();
+    }
+    tuck();
+  }
+
+  /** The "?" comes up: a tap (see tap()), or a question held, sent. */
   function release(): void {
     if (!down) return;
     down = false;
+    if (tapOnly) {
+      tapOnly = false;
+      return tap();
+    }
     if (waiting) {
-      waiting();
-      waiting = null;
-      if (!turns.length) return show({ kind: 'note', text: 'Hold the ? while you ask your question, then let go.' });
-      if (closed || bubble.hidden) {
-        closed = false;
-        return show({ kind: 'idle' });
-      }
-      return tuck();
+      drop();
+      return tap();
     }
     const mine = recording;
     if (!mine) return;
     deps.wakeAudio();
     // Let go before the microphone gave any sound (it's slow to open), nothing was heard: stopping now would count it
-    // as a dead microphone (recorder.ts), so it's thrown away, as a tap is.
-    if (status.kind === 'starting') {
-      recording = null;
-      mine.cancel();
-      if (turns.length && performance.now() - pressedAt < MIN_HOLD_MS) return show({ kind: 'idle' });
-      return show({ kind: 'note', text: 'Hold the ? until it says it\'s listening, then ask.' });
-    }
-    if (performance.now() - pressedAt < MIN_HOLD_MS) {
-      recording = null;
-      mine.cancel();
-      if (turns.length) return show({ kind: 'idle' });
-      return show({ kind: 'note', text: 'Hold the ? while you ask your question, then let go.' });
+    // as a dead microphone (recorder.ts), so it's thrown away.
+    if (!heard) {
+      drop();
+      return show({ kind: 'note', text: "Hold the ? until it says it's listening, then ask." });
     }
     show({ kind: 'thinking' });
     mine.stop();
+  }
+
+  /** The press was taken away (a system gesture, a call): nothing asked, nothing opened or tucked. */
+  function cancel(): void {
+    if (!down) return;
+    down = false;
+    tapOnly = false;
+    const wasQuestion = committed && !!recording;
+    drop();
+    if (wasQuestion) show({ kind: 'idle' });
   }
 
   async function ask(samples: Float32Array): Promise<void> {
@@ -324,8 +385,9 @@ export function tutorFor(
       turns.push({ who: 'tutor', text: answer.said });
       show({ kind: 'idle' });
       const audio = await deps.speakTutor(key, answer.said, controller.signal).catch(() => null);
-      // Not once the card has gone from the screen (the learner moved on, or left), or a new question started.
-      if (audio && live() && button.isConnected && !recording) void deps.playAudio(audio).catch(() => {});
+      // Not once the card has gone from the screen (the learner moved on, or left), a new question started, or the
+      // learner tucked the conversation away meanwhile.
+      if (audio && live() && button.isConnected && !recording && !closed) void deps.playAudio(audio).catch(() => {});
     } catch (e) {
       if (!live()) return;
       const at = turns.indexOf(yours);
@@ -348,7 +410,7 @@ export function tutorFor(
     press();
   });
   button.addEventListener('pointerup', release);
-  button.addEventListener('pointercancel', release);
+  button.addEventListener('pointercancel', cancel);
   button.addEventListener('contextmenu', (e) => e.preventDefault());
   // Space or Enter held down does the same, for a keyboard.
   button.addEventListener('keydown', (e) => {
@@ -368,10 +430,7 @@ export function tutorFor(
     dispose() {
       if (gone) return;
       gone = true;
-      waiting?.();
-      waiting = null;
-      recording?.cancel();
-      recording = null;
+      drop();
       asking?.abort();
       turns.length = 0;
       messages.length = 0;
@@ -390,7 +449,7 @@ export function placeTutor(view: HTMLElement, tutor: Tutor, answered: boolean): 
   // The meaning, when that's the answer shown (a word turned over to its meaning).
   const answer = [...view.querySelectorAll('.answer')].find((a) => a.firstElementChild?.classList.contains('meaning'));
   // Otherwise (a pattern or know-how card) by the Tagalog's play buttons, the meaning, or the question shown with its answer.
-  const corner = view.querySelector('.meaning') ?? view.querySelector('.prompt');
+  const corner = view.querySelector('.answer .meaning') ?? view.querySelector('.meaning') ?? view.querySelector('.prompt');
   const spot = feedback ?? audio ?? answer ?? view.querySelector('.tl-row .audio-group') ?? corner;
   if (!spot) return;
   spot.classList.add('has-tutor');

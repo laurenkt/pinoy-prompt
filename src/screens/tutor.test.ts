@@ -8,7 +8,7 @@ import type { RecorderEvents, Take } from '../recorder';
 import { button, drillScope, fakeApp, flush, noMic } from '../test/screen';
 import { practiceScreen } from './practice';
 import { sessionScreen } from './session';
-import { browserTutorDeps, MIN_HOLD_MS, TAP_MS, tutorAvailable, tutorFor, type TutorDeps } from './tutor';
+import { browserTutorDeps, TAP_MS, tutorAvailable, tutorFor, type TutorDeps } from './tutor';
 
 let clock = 0;
 let takes: { events: RecorderEvents; done(take: Take): void }[];
@@ -49,11 +49,11 @@ function fakeDeps(over: Partial<TutorDeps> = {}): TutorDeps {
 }
 
 /** Hold the "?" for `ms`, then let go. */
-async function hold(button: HTMLElement, ms = MIN_HOLD_MS + 100): Promise<void> {
+async function hold(button: HTMLElement, ms = TAP_MS + 100): Promise<void> {
   const before = takes.length;
   button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, bubbles: true }));
-  if (ms >= TAP_MS) elapse();
   if (takes.length > before) takes.at(-1)!.events.onListening?.();
+  if (ms >= TAP_MS) elapse();
   clock += ms;
   button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, bubbles: true }));
   for (let i = 0; i < 5; i++) await flush();
@@ -95,10 +95,10 @@ describe('the tutor', () => {
     const tutor = tutorOn(deps);
     expect(tutor.bubble.hidden).toBe(true);
     tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
-    // Nothing opens on a tap: only held past one.
-    expect(deps.record).not.toHaveBeenCalled();
-    elapse();
+    // The microphone starts opening inside the touch, but nothing shows until it's held past a tap.
     expect(deps.record).toHaveBeenCalledWith(expect.objectContaining({ held: true }));
+    expect(tutor.bubble.hidden).toBe(true);
+    elapse();
     expect(tutor.bubble.textContent).toContain('Getting the mic ready');
     expect(deps.listeningSound).not.toHaveBeenCalled();
     takes[0].events.onListening!();
@@ -186,7 +186,6 @@ describe('the tutor', () => {
     const tutor = tutorOn(deps);
     await hold(tutor.button);
     tutor.bubble.click();
-    const woken = vi.mocked(deps.wakeAudio).mock.calls.length;
     expect(tutor.bubble.hidden).toBe(true);
     // A conversation tucked away shows on the "?".
     expect(tutor.button.classList.contains('tucked')).toBe(true);
@@ -194,8 +193,8 @@ describe('the tutor', () => {
     expect(tutor.bubble.hidden).toBe(false);
     expect(tutor.button.classList.contains('tucked')).toBe(false);
     expect(tutor.bubble.querySelector('.tutor-says')?.textContent).toBe('Papunta means on the way.');
-    expect(deps.record).toHaveBeenCalledTimes(1);
-    expect(deps.wakeAudio).toHaveBeenCalledTimes(woken);
+    // The take a tap started is thrown away, unheard.
+    expect(deps.listeningSound).toHaveBeenCalledTimes(1);
     // And a tap on the "?" tucks it away again.
     await hold(tutor.button, 100);
     expect(tutor.bubble.hidden).toBe(true);
@@ -225,6 +224,91 @@ describe('the tutor', () => {
     speak([new ArrayBuffer(4)]);
     await flush();
     expect(deps.playAudio).not.toHaveBeenCalled();
+  });
+
+  it("doesn't give up an answer on its way for a tap, even a slow one", async () => {
+    let speak!: (pieces: ArrayBuffer[]) => void;
+    const deps = fakeDeps({ speakTutor: vi.fn(() => new Promise<ArrayBuffer[]>((r) => (speak = r))) });
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    const signal = vi.mocked(deps.speakTutor).mock.calls[0][2]!;
+    await hold(tutor.button, TAP_MS - 50);
+    expect(signal.aborted).toBe(false);
+    expect(tutor.bubble.hidden).toBe(true);
+    // Tucked away, the answer that comes isn't read out.
+    speak([new ArrayBuffer(4)]);
+    await flush();
+    expect(deps.playAudio).not.toHaveBeenCalled();
+    expect(tutor.button.classList.contains('tucked')).toBe(true);
+  });
+
+  it('can be tucked away and brought out while the tutor thinks, without asking again', async () => {
+    let answer!: (a: Awaited<ReturnType<TutorDeps['askTutor']>>) => void;
+    const deps = fakeDeps({ askTutor: vi.fn(() => new Promise<Awaited<ReturnType<TutorDeps['askTutor']>>>((r) => (answer = r))) });
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    expect(tutor.bubble.querySelector('.dots')).not.toBeNull();
+    await hold(tutor.button, 100);
+    expect(tutor.bubble.hidden).toBe(true);
+    // Even held, it's only a tap while the tutor thinks.
+    await hold(tutor.button);
+    expect(tutor.bubble.hidden).toBe(false);
+    expect(deps.record).toHaveBeenCalledTimes(1);
+    answer({ said: 'Here.', messages: [] });
+    for (let i = 0; i < 3; i++) await flush();
+    expect(tutor.bubble.querySelector('.tutor-says')?.textContent).toBe('Here.');
+    expect(deps.playAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes a tap and a hold from the keyboard too', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    tutor.button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }));
+    takes[0].events.onListening!();
+    elapse();
+    expect(deps.listeningSound).toHaveBeenCalledTimes(1);
+    tutor.button.dispatchEvent(new KeyboardEvent('keyup', { key: ' ' }));
+    for (let i = 0; i < 5; i++) await flush();
+    expect(deps.askTutor).toHaveBeenCalledTimes(1);
+    tutor.button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    tutor.button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
+    expect(tutor.bubble.hidden).toBe(true);
+  });
+
+  it('does nothing when the press is taken away, or the card goes, before it was a question', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    tutor.button.dispatchEvent(new PointerEvent('pointercancel', { button: 0, pointerId: 1 }));
+    await flush();
+    // Not taken as a tap: no note about holding it.
+    expect(tutor.bubble.hidden).toBe(true);
+    expect(timers).toHaveLength(0);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    tutor.dispose();
+    expect(timers).toHaveLength(0);
+    await flush();
+    expect(deps.transcribe).not.toHaveBeenCalled();
+  });
+
+  it('shrinks into the ? as it tucks away, then hides', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    vi.stubGlobal('getComputedStyle', () => ({ animationName: 'tutor-tuck' }));
+    tutor.bubble.click();
+    expect(tutor.bubble.classList.contains('tucking')).toBe(true);
+    expect(tutor.bubble.hidden).toBe(false);
+    tutor.bubble.dispatchEvent(new Event('animationend'));
+    expect(tutor.bubble.hidden).toBe(true);
+    expect(tutor.bubble.classList.contains('tucking')).toBe(false);
+    // An animation that never ends (taken off the page midway) still hides it in time.
+    await hold(tutor.button, 100);
+    tutor.bubble.click();
+    expect(tutor.bubble.hidden).toBe(false);
+    elapse();
+    expect(tutor.bubble.hidden).toBe(true);
+    vi.unstubAllGlobals();
   });
 
   it("says so when it heard nothing, and when OpenAI couldn't answer", async () => {

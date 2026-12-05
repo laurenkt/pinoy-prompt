@@ -1243,7 +1243,7 @@ p {
   height: 14px;
   border-radius: 50%;
   background: var(--saffron);
-  border: 2px solid var(--ink);
+  border: var(--outline);
 }
 
 /* At the right of the feedback or the answer, which keep their text clear of it. */
@@ -1274,7 +1274,7 @@ p {
 }
 
 /* Otherwise in the corner of what's shown with the answer (a pattern's meaning, or its question). */
-.has-tutor.tutor-corner {
+.panel .has-tutor.tutor-corner {
   position: relative;
   padding-right: 56px;
 }
