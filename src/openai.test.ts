@@ -26,8 +26,13 @@ import {
   startCall,
   tokenCost,
   VOICE_MODEL,
+  askTutor,
+  tutorCost,
+  TUTOR_MODEL,
+  TUTOR_PRICES,
   type CallDeps,
   type CallEvents,
+  type TutorMessage,
 } from './openai';
 
 const KEY = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123';
@@ -604,5 +609,92 @@ describe('hearing a spoken answer', () => {
   it('fails on a bad key or a lost connection', async () => {
     await expect(transcribe(KEY, new Blob(), 'en', (async () => json(401, { error: { message: 'bad key' } })) as unknown as typeof fetch)).rejects.toMatchObject({ kind: 'key' });
     await expect(transcribe(KEY, new Blob(), 'en', (async () => Promise.reject(new TypeError('offline'))) as unknown as typeof fetch)).rejects.toMatchObject({ kind: 'network' });
+  });
+});
+
+describe('the tutor', () => {
+  beforeEach(() => localStorage.clear());
+
+  const audio = btoa('mp3 bytes');
+  const answer = (message: unknown, usage?: unknown) => json(200, { choices: [{ message }], usage });
+  const question: TutorMessage = { role: 'user', content: [{ type: 'input_audio', input_audio: { data: 'UklGRg==', format: 'wav' } }] };
+
+  it('hears the question and answers out loud, with the words', async () => {
+    const fetchFn = vi.fn(async () => answer({ content: null, audio: { data: audio, transcript: ' Pumunta is the verb. ' } }));
+    const got = await askTutor(KEY, { instructions: 'Be a tutor.', messages: [question], tools: [], lookUp: () => '' }, fetchFn as unknown as typeof fetch);
+    expect(got.said).toBe('Pumunta is the verb.');
+    expect(new TextDecoder().decode(got.audio!)).toBe('mp3 bytes');
+    expect(got.messages).toEqual([{ role: 'assistant', content: 'Pumunta is the verb.' }]);
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.openai.com/v1/chat/completions');
+    const body = JSON.parse(init.body as string);
+    expect(body.model).toBe(TUTOR_MODEL);
+    expect(body.modalities).toEqual(['text', 'audio']);
+    expect(body.store).toBe(false);
+    expect(body.messages).toEqual([{ role: 'system', content: 'Be a tutor.' }, question]);
+  });
+
+  it('looks things up in the app, then answers with what it found', async () => {
+    const call = { id: 'call_1', type: 'function', function: { name: 'find_cards', arguments: '{"query":"papunta"}' } };
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(answer({ content: null, tool_calls: [call] }))
+      .mockResolvedValueOnce(answer({ content: null, audio: { data: audio, transcript: 'Papunta is on the way.' } }));
+    const lookUp = vi.fn(() => 'papunta = heading to');
+    const tools = [{ name: 'find_cards', description: 'Find cards.', parameters: { type: 'object', properties: {} } }];
+    const got = await askTutor(KEY, { instructions: 'x', messages: [question], tools, lookUp }, fetchFn as unknown as typeof fetch);
+    expect(lookUp).toHaveBeenCalledWith('find_cards', { query: 'papunta' });
+    const second = JSON.parse((fetchFn.mock.calls[1] as [string, RequestInit])[1].body as string);
+    expect(second.messages.slice(-2)).toEqual([
+      { role: 'assistant', content: null, tool_calls: [call] },
+      { role: 'tool', tool_call_id: 'call_1', content: 'papunta = heading to' },
+    ]);
+    expect(second.tools).toEqual([{ type: 'function', function: tools[0] }]);
+    expect(got.messages).toHaveLength(3);
+    expect(got.said).toBe('Papunta is on the way.');
+  });
+
+  it('answers with what it has once it has looked things up a few times', async () => {
+    const call = { id: 'c', type: 'function', function: { name: 'my_progress', arguments: '' } };
+    const fetchFn = vi.fn(async (_url: string, init: RequestInit) =>
+      JSON.parse(init.body as string).tool_choice === 'none'
+        ? answer({ content: null, audio: { data: audio, transcript: 'Done.' } })
+        : answer({ content: null, tool_calls: [call] }),
+    );
+    const got = await askTutor(KEY, { instructions: 'x', messages: [question], tools: [], lookUp: () => 'ok' }, fetchFn as unknown as typeof fetch);
+    expect(got.said).toBe('Done.');
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  it('adds what it cost to the estimate, audio and text priced apart', async () => {
+    const usage = { prompt_tokens: 1000, completion_tokens: 300, prompt_tokens_details: { audio_tokens: 200 }, completion_tokens_details: { audio_tokens: 250 } };
+    const p = TUTOR_PRICES;
+    const cost = (200 * p.audioInput + 800 * p.textInput + 250 * p.audioOutput + 50 * p.textOutput) / 1e6;
+    expect(tutorCost(usage)).toBeCloseTo(cost, 10);
+    const fetchFn = async () => answer({ content: null, audio: { data: audio, transcript: 'Hi.' } }, usage);
+    await askTutor(KEY, { instructions: 'x', messages: [question], tools: [], lookUp: () => '' }, fetchFn as unknown as typeof fetch);
+    expect(getSpend().total).toBeCloseTo(cost, 10);
+  });
+
+  it('is given up when its signal aborts, as the card goes', async () => {
+    const controller = new AbortController();
+    const fetchFn = (_url: string, init: RequestInit) =>
+      new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+    const asked = askTutor(KEY, { instructions: 'x', messages: [question], tools: [], lookUp: () => '', signal: controller.signal }, fetchFn as unknown as typeof fetch);
+    controller.abort();
+    await expect(asked).rejects.toMatchObject({ kind: 'network' });
+  });
+
+  it('fails plainly when it says nothing', async () => {
+    const fetchFn = async () => answer({ content: null });
+    await expect(askTutor(KEY, { instructions: 'x', messages: [question], tools: [], lookUp: () => '' }, fetchFn as unknown as typeof fetch)).rejects.toBeInstanceOf(AiError);
+  });
+
+  it('writes out a question in English and Tagalog without forcing one language', async () => {
+    const fetchFn = vi.fn(async () => json(200, { text: 'What about papunta?' }));
+    expect(await transcribe(KEY, new Blob(['x']), 'question', fetchFn as unknown as typeof fetch)).toBe('What about papunta?');
+    const form = (fetchFn.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
+    expect(form.get('language')).toBeNull();
+    expect(form.get('prompt')).toContain('Tagalog');
   });
 });

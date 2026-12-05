@@ -1203,6 +1203,172 @@ p {
   margin-bottom: 2px;
 }
 
+/* The tutor on an answered card (screens/tutor.ts): a "?" at the end of the card's heading, held to ask out loud, and a
+   speech bubble that pops out under the card with what was asked and what the tutor said. The heading keeps its room
+   (and centred ones stay centred) while the question is asked too, so nothing moves when it shows. */
+.prompt.has-tutor .eyebrow {
+  position: relative;
+  min-height: 36px;
+  padding-right: 52px;
+}
+
+.prompt.center.has-tutor .eyebrow {
+  padding-left: 52px;
+}
+
+.tutor-btn {
+  position: absolute;
+  top: -8px;
+  right: -6px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: var(--cream);
+  color: var(--on-accent);
+  border: var(--outline);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+.tutor-btn .icon {
+  width: 24px;
+  height: 24px;
+  stroke-width: 3;
+}
+
+.tutor-btn:active,
+.tutor-btn.listening {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--ink);
+}
+
+.tutor-btn.listening {
+  background: var(--saffron);
+  animation: audio-playing 0.8s ease-in-out infinite alternate;
+}
+
+
+.tutor-btn.waiting {
+  visibility: hidden;
+}
+
+.tutor-bubble {
+  position: relative;
+  background: var(--cream);
+  color: var(--on-accent);
+  border: var(--outline);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 10px 14px 12px;
+  margin: -4px 0 14px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  transform-origin: calc(100% - 30px) 0;
+  animation: tutor-pop 0.18s ease-out;
+}
+
+.tutor-bubble[hidden] {
+  display: none;
+}
+
+/* Its tail points up at the "?" above it. */
+.tutor-bubble::before {
+  content: '';
+  position: absolute;
+  top: -10px;
+  right: 22px;
+  width: 16px;
+  height: 16px;
+  background: var(--cream);
+  border-top: var(--outline);
+  border-left: var(--outline);
+  border-top-left-radius: 3px;
+  transform: rotate(45deg);
+}
+
+@keyframes tutor-pop {
+  from {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+}
+
+.tutor-bubble p {
+  margin: 0;
+}
+
+.tutor-bubble p + p {
+  margin-top: 8px;
+}
+
+.tutor-you {
+  color: var(--line);
+  font-weight: 600;
+}
+
+.tutor-you::before {
+  content: 'You: ';
+  font-weight: 800;
+}
+
+.tutor-says {
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.tutor-status {
+  color: var(--line);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.tutor-status.live {
+  color: #b01e4c;
+}
+
+.tutor-status.note {
+  color: var(--on-accent);
+}
+
+.tutor-status .dots {
+  display: inline-flex;
+  gap: 5px;
+  padding: 4px 0;
+}
+
+.tutor-status .dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--magenta);
+  animation: tutor-dot 0.9s ease-in-out infinite;
+}
+
+.tutor-status .dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.tutor-status .dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes tutor-dot {
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tutor-btn.listening,
+  .tutor-bubble,
+  .tutor-status .dots i {
+    animation: none;
+  }
+}
+
 .btn.hook-btn {
   display: flex;
   align-items: center;

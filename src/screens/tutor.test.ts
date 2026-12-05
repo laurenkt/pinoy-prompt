@@ -1,0 +1,185 @@
+// @vitest-environment happy-dom
+// The tutor's "?" on an answered card: held to ask, let go to send, the answer shown and played; gone with the card.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCard } from '../deck';
+import { AiError, type TutorMessage } from '../openai';
+import type { RecorderEvents, Take } from '../recorder';
+import { button, drillScope, fakeApp, flush, noMic } from '../test/screen';
+import { practiceScreen } from './practice';
+import { sessionScreen } from './session';
+import { browserTutorDeps, MIN_HOLD_MS, tutorAvailable, tutorFor, type TutorDeps } from './tutor';
+
+let clock = 0;
+let takes: { events: RecorderEvents; done(take: Take): void }[];
+
+function fakeDeps(over: Partial<TutorDeps> = {}): TutorDeps {
+  return {
+    key: () => 'sk-test-0000000000000000000000',
+    recordingSupported: () => true,
+    record: vi.fn((events: RecorderEvents = {}) => {
+      let done!: (take: Take) => void;
+      const audio = new Promise<Take>((r) => (done = r));
+      takes.push({ events, done });
+      return { audio, stop: () => done({ samples: new Float32Array(1600).fill(0.1), speech: true }), cancel: () => done({ samples: new Float32Array(0), speech: false }) };
+    }),
+    transcribe: vi.fn(async () => 'What about papunta?'),
+    askTutor: vi.fn(async () => ({ said: 'Papunta means on the way.', audio: new ArrayBuffer(4), messages: [{ role: 'assistant', content: 'Papunta means on the way.' } as TutorMessage] })),
+    playAudio: vi.fn(async () => {}),
+    wakeAudio: vi.fn(),
+    ...over,
+  };
+}
+
+/** Hold the "?" for `ms`, then let go. */
+async function hold(button: HTMLElement, ms = MIN_HOLD_MS + 100): Promise<void> {
+  button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, bubbles: true }));
+  takes.at(-1)?.events.onListening?.();
+  clock += ms;
+  button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, bubbles: true }));
+  for (let i = 0; i < 5; i++) await flush();
+}
+
+function tutorOn(deps: TutorDeps, right: boolean | null = false) {
+  const app = fakeApp(['pumunta']);
+  const tutor = tutorFor(app.progress, app.now, () => ({ card: getCard('pumunta')!, way: 'recall', right, answer: right ? undefined : 'papunta' }), { deps });
+  document.body.append(tutor.button, tutor.bubble);
+  return tutor;
+}
+
+beforeEach(() => {
+  clock = 1000;
+  takes = [];
+  vi.spyOn(performance, 'now').mockImplementation(() => clock);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  document.body.replaceChildren();
+});
+
+describe('the tutor', () => {
+  it('is only there with a key, the mic on and the sound on', () => {
+    const app = fakeApp();
+    expect(tutorAvailable(app.progress, fakeDeps())).toBe(true);
+    expect(tutorAvailable(app.progress, fakeDeps({ key: () => null }))).toBe(false);
+    expect(tutorAvailable(app.progress, fakeDeps({ recordingSupported: () => false }))).toBe(false);
+    app.progress.settings.mic = false;
+    expect(tutorAvailable(app.progress, fakeDeps())).toBe(false);
+    app.progress.settings.mic = true;
+    app.progress.settings.sound = false;
+    expect(tutorAvailable(app.progress, fakeDeps())).toBe(false);
+  });
+
+  it('listens while held, then answers out loud and in words', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    expect(tutor.bubble.hidden).toBe(true);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    expect(deps.record).toHaveBeenCalledWith(expect.objectContaining({ held: true }));
+    expect(tutor.bubble.textContent).toContain('Getting the mic ready');
+    takes[0].events.onListening!();
+    expect(tutor.bubble.textContent).toContain('Listening. Let go to ask.');
+    expect(tutor.button.classList.contains('listening')).toBe(true);
+    clock += 1500;
+    tutor.button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
+    expect(deps.wakeAudio).toHaveBeenCalled();
+    for (let i = 0; i < 5; i++) await flush();
+    const asked = vi.mocked(deps.askTutor).mock.calls[0][1];
+    expect(asked.instructions).toContain('pumunta = to go (somewhere)');
+    expect(asked.instructions).toContain('answering "papunta"');
+    expect(asked.messages).toHaveLength(1);
+    expect(asked.messages[0]).toMatchObject({ role: 'user', content: [{ type: 'input_audio', input_audio: { format: 'wav' } }] });
+    expect(tutor.bubble.querySelector('.tutor-you')?.textContent).toBe('What about papunta?');
+    expect(tutor.bubble.querySelector('.tutor-says')?.textContent).toBe('Papunta means on the way.');
+    expect(deps.playAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the conversation going: a follow-up carries what was said before', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    await hold(tutor.button);
+    const second = vi.mocked(deps.askTutor).mock.calls[1][1].messages;
+    expect(second.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(tutor.bubble.querySelectorAll('.tutor-says')).toHaveLength(2);
+  });
+
+  it('says to hold it when it was only tapped, and asks nothing', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    await hold(tutor.button, 100);
+    expect(deps.askTutor).not.toHaveBeenCalled();
+    expect(tutor.bubble.textContent).toContain('Hold the ? while you ask your question');
+  });
+
+  it("says so when it heard nothing, and when OpenAI couldn't answer", async () => {
+    const deps = fakeDeps({ askTutor: vi.fn(async (): Promise<never> => Promise.reject(new AiError('network', 'down'))) });
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    expect(tutor.bubble.textContent).toContain("Couldn't reach OpenAI");
+    // The question that failed isn't kept: asked again, it's asked afresh.
+    expect(tutor.bubble.querySelector('.tutor-you')).toBeNull();
+  });
+
+  it('is forgotten with the card: a question on its way is given up and never played', async () => {
+    let answer!: (a: Awaited<ReturnType<TutorDeps['askTutor']>>) => void;
+    const deps = fakeDeps({ askTutor: vi.fn(() => new Promise<Awaited<ReturnType<TutorDeps['askTutor']>>>((r) => (answer = r))) });
+    const tutor = tutorOn(deps);
+    await hold(tutor.button);
+    const signal = vi.mocked(deps.askTutor).mock.calls[0][1].signal!;
+    tutor.dispose();
+    expect(signal.aborted).toBe(true);
+    answer({ said: 'Late.', audio: new ArrayBuffer(4), messages: [] });
+    await flush();
+    expect(deps.playAudio).not.toHaveBeenCalled();
+    expect(tutor.bubble.textContent).not.toContain('Late.');
+  });
+});
+
+describe('the tutor on Study and Drills', () => {
+  const saved = { ...browserTutorDeps };
+  beforeEach(() => Object.assign(browserTutorDeps, fakeDeps()));
+  afterEach(() => Object.assign(browserTutorDeps, saved));
+
+  it("keeps the ? hidden until the card is answered in Study, and doesn't change the schedule", async () => {
+    const app = fakeApp(['salamat']);
+    const root = sessionScreen(app, [{ kind: 'review', cardId: 'salamat', format: 'remember' }]);
+    document.body.append(root);
+    expect(root.querySelector('.prompt.has-tutor .tutor-btn.waiting')).not.toBeNull();
+    button(root, 'Show the meaning').click();
+    const ask = root.querySelector<HTMLElement>('.tutor-btn:not(.waiting)')!;
+    expect(ask).not.toBeNull();
+    const before = JSON.stringify(app.progress);
+    await hold(ask);
+    expect(root.querySelector('.tutor-says')?.textContent).toBe('Papunta means on the way.');
+    expect(JSON.stringify(app.progress)).toBe(before);
+    // Shown the hook, the conversation is still there.
+    button(root, 'Show memory hook').click();
+    expect(root.querySelector('.tutor-says')).not.toBeNull();
+    expect(vi.mocked(browserTutorDeps.askTutor).mock.calls[0][1].instructions).toContain('rated themselves');
+  });
+
+  it('is gone with the mic or the sound off', () => {
+    const app = fakeApp(['salamat']);
+    app.progress.settings.sound = false;
+    const root = sessionScreen(app, [{ kind: 'review', cardId: 'salamat', format: 'remember' }]);
+    button(root, 'Show the meaning').click();
+    expect(root.querySelector('.tutor-btn')).toBeNull();
+    expect(root.querySelector('.prompt.has-tutor')).toBeNull();
+  });
+
+  it('shows on a drill once answered, and starts afresh on the next question', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const app = fakeApp(['salamat', 'maraming-salamat', 'magandang-umaga', 'bukas']);
+    const root = practiceScreen(app, noMic, null);
+    document.body.append(root);
+    drillScope(root, ['read']);
+    expect(root.querySelector('.tutor-btn.waiting')).not.toBeNull();
+    root.querySelector<HTMLButtonElement>('.choice')!.click();
+    await hold(root.querySelector<HTMLElement>('.tutor-btn:not(.waiting)')!);
+    expect(root.querySelector('.tutor-says')).not.toBeNull();
+    button(root, 'Next').click();
+    expect(root.querySelector('.tutor-says')).toBeNull();
+    expect(root.querySelector('.tutor-btn.waiting')).not.toBeNull();
+  });
+});

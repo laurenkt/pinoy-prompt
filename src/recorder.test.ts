@@ -195,6 +195,29 @@ describe('a microphone that gives no sound', () => {
     await recording.audio;
   });
 
+  it('stops by itself after a pause, but not while held to talk (the tutor), which runs until let go', async () => {
+    let ended = false;
+    const take = record();
+    void take.audio.then(() => (ended = true));
+    await started();
+    FakeRecorderContext.last.feed(0.1);
+    for (let i = 0; i < 15; i++) FakeRecorderContext.last.feed(0.0005);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).toBe(true);
+
+    let heldEnded = false;
+    const held = record({ held: true });
+    void held.audio.then(() => (heldEnded = true));
+    await started();
+    FakeRecorderContext.last.feed(0.1);
+    for (let i = 0; i < 15; i++) FakeRecorderContext.last.feed(0.0005);
+    FakeRecorderContext.last.feed(0.1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(heldEnded).toBe(false);
+    held.stop();
+    expect((await held.audio).speech).toBe(true);
+  });
+
   it('says it is listening only once the reopened microphone gives sound', async () => {
     const onListening = vi.fn();
     const recording = record({ onListening });

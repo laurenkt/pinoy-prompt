@@ -414,23 +414,25 @@ export const TRANSCRIBE_MODEL = 'gpt-4o-mini-transcribe';
 const TRANSCRIBE_TIMEOUT_MS = 20000;
 
 /** What the learner was asked to say, to help the transcription: never the answer itself. */
-const TRANSCRIBE_PROMPTS: Record<AnswerLanguage, string> = {
+const TRANSCRIBE_PROMPTS: Record<AnswerLanguage | 'question', string> = {
+  // A question for the tutor: English with Tagalog words in it, so no one language is set.
+  question: 'Someone learning Tagalog asking their tutor a question in English, with Tagalog words in it, written in Tagalog spelling.',
   en: 'Someone saying in English what a Tagalog word or phrase means.',
   // Read as text before the audio, not as an order: naming Spanish or English could pull towards the look-alikes it
   // writes on its own ("como esta" for kumusta), so it only says how it's written.
   tl: 'Someone saying a Tagalog word or phrase, written down exactly as said, in Tagalog spelling.',
 };
 
-/** What the learner said, as text in `language` (English or Tagalog). Sends only the recording. */
+/** What the learner said, as text in `language` (English or Tagalog, or a question for the tutor in both). Sends only the recording. */
 export async function transcribe(
   key: string,
   audio: Blob,
-  language: AnswerLanguage = 'en',
+  language: AnswerLanguage | 'question' = 'en',
   fetchFn: typeof fetch = (...args) => fetch(...args),
 ): Promise<string> {
   const form = new FormData();
   form.append('model', TRANSCRIBE_MODEL);
-  form.append('language', language);
+  if (language !== 'question') form.append('language', language);
   form.append('prompt', TRANSCRIBE_PROMPTS[language]);
   form.append('file', audio, 'answer.wav');
   const body = await timed(TRANSCRIBE_TIMEOUT_MS, async (signal) => {
@@ -445,6 +447,145 @@ export async function transcribe(
   });
   addSpend(transcriptionCost(body.usage));
   return typeof body.text === 'string' ? body.text.trim() : '';
+}
+
+/**
+ * The tutor on a card: hears the learner's question and answers out loud, in one model, so there is no speech-to-text
+ * and text-to-speech in between. Billed per token, audio and text apart.
+ */
+export const TUTOR_MODEL = 'gpt-audio-1.5';
+/** gpt-audio-1.5's list prices, in US dollars per million tokens. */
+export const TUTOR_PRICES = { textInput: 2.5, audioInput: 32, textOutput: 10, audioOutput: 64 };
+/** The tutor speaks as Marin, the voice the app's own clips use for its Filipina speaker. */
+const TUTOR_VOICE = 'marin';
+/** Hearing a question, maybe looking things up, and saying an answer, over a phone's connection. */
+const TUTOR_TIMEOUT_MS = 45000;
+/** At most this many rounds of looking things up before the tutor has to answer with what it has. */
+const TUTOR_LOOKUPS = 3;
+
+/** The token counts a Chat Completions answer reports, with audio split out. */
+export interface ChatUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  prompt_tokens_details?: { audio_tokens?: number };
+  completion_tokens_details?: { audio_tokens?: number };
+}
+
+/** What a tutor request cost, in US dollars, from the usage OpenAI reported. */
+export function tutorCost(usage: ChatUsage | undefined): number {
+  if (!usage) return 0;
+  const audioIn = Math.min(positive(usage.prompt_tokens_details?.audio_tokens), positive(usage.prompt_tokens));
+  const audioOut = Math.min(positive(usage.completion_tokens_details?.audio_tokens), positive(usage.completion_tokens));
+  const p = TUTOR_PRICES;
+  return (
+    (audioIn * p.audioInput + (positive(usage.prompt_tokens) - audioIn) * p.textInput + audioOut * p.audioOutput + (positive(usage.completion_tokens) - audioOut) * p.textOutput) /
+    1e6
+  );
+}
+
+/** One message of a tutor conversation, as Chat Completions takes it. */
+export type TutorMessage =
+  | { role: 'user'; content: string | { type: 'input_audio'; input_audio: { data: string; format: 'wav' } }[] }
+  | { role: 'assistant'; content: string | null; tool_calls?: ToolCall[] }
+  | { role: 'tool'; tool_call_id: string; content: string };
+
+interface ToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
+/** Something the tutor can look up in the app, as Chat Completions describes a function. */
+export interface TutorTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface TutorAnswer {
+  /** What the tutor said, as text. */
+  said: string;
+  /** What it said, as MP3 bytes; null if it answered in text alone. */
+  audio: ArrayBuffer | null;
+  /** The messages to keep for the next question: any lookups, and the answer as text. */
+  messages: TutorMessage[];
+}
+
+/**
+ * Ask the tutor: `messages` is the conversation so far, ending with the learner's question. The tutor may call `tools`
+ * (answered by `lookUp`, in the app, never sent anywhere else) a few times before it answers out loud. Sends the
+ * instructions, the conversation and what the tools give back.
+ */
+export async function askTutor(
+  key: string,
+  { instructions, messages, tools, lookUp, signal }: { instructions: string; messages: TutorMessage[]; tools: TutorTool[]; lookUp: (name: string, args: unknown) => string; signal?: AbortSignal },
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+): Promise<TutorAnswer> {
+  type Answer = { choices?: { message?: { content?: string | null; audio?: { data?: string; transcript?: string }; tool_calls?: ToolCall[] } }[]; usage?: ChatUsage };
+  const added: TutorMessage[] = [];
+  return timed(TUTOR_TIMEOUT_MS, async (timeout) => {
+    const both = signal ? anySignal(signal, timeout) : timeout;
+    for (let round = 0; ; round++) {
+      const body = await readJson<Answer>(
+        await post(
+          key,
+          '/chat/completions',
+          {
+            model: TUTOR_MODEL,
+            modalities: ['text', 'audio'],
+            audio: { voice: TUTOR_VOICE, format: 'mp3' },
+            messages: [{ role: 'system', content: instructions }, ...messages, ...added],
+            tools: tools.map((t) => ({ type: 'function', function: t })),
+            // Out of lookups: answer with what it has.
+            tool_choice: round < TUTOR_LOOKUPS ? 'auto' : 'none',
+            store: false,
+          },
+          fetchFn,
+          both,
+        ),
+      );
+      addSpend(tutorCost(body.usage));
+      const message = body.choices?.[0]?.message;
+      if (message?.tool_calls?.length && round < TUTOR_LOOKUPS) {
+        added.push({ role: 'assistant', content: message.content ?? null, tool_calls: message.tool_calls });
+        for (const call of message.tool_calls) {
+          let args: unknown = {};
+          try {
+            args = JSON.parse(call.function.arguments || '{}');
+          } catch {
+            // Looked up with nothing, which says what it can.
+          }
+          let result: string;
+          try {
+            result = lookUp(call.function.name, args);
+          } catch {
+            result = 'That lookup failed.';
+          }
+          added.push({ role: 'tool', tool_call_id: call.id, content: result });
+        }
+        continue;
+      }
+      const said = (message?.audio?.transcript ?? message?.content ?? '').trim();
+      if (!said) throw new AiError('other', 'The tutor answered without saying anything.');
+      let audio: ArrayBuffer | null = null;
+      if (message?.audio?.data) {
+        const bytes = Uint8Array.from(atob(message.audio.data), (c) => c.charCodeAt(0));
+        audio = bytes.buffer;
+      }
+      added.push({ role: 'assistant', content: said });
+      return { said, audio, messages: added };
+    }
+  });
+}
+
+/** A signal that aborts when either does. AbortSignal.any is too new for the iPhones the app supports. */
+function anySignal(a: AbortSignal, b: AbortSignal): AbortSignal {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (a.aborted || b.aborted) abort();
+  a.addEventListener('abort', abort);
+  b.addEventListener('abort', abort);
+  return controller.signal;
 }
 
 export interface ChatTurn {

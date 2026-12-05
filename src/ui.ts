@@ -66,6 +66,7 @@ const ICONS = {
   filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   micOff: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M4 3l16 18"/>',
+  ask: '<path d="M8.5 9a3.5 3.5 0 1 1 5 3.2c-.9.4-1.5 1.2-1.5 2.2v.6"/><path d="M12 18.5v.5"/>',
   soundOff: '<path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>',
 };
 
