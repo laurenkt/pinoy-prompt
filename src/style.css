@@ -1205,9 +1205,21 @@ p {
 
 /* The tutor on an answered card (screens/tutor.ts): a "?" beside the answer, held to ask out loud, and a speech bubble
    that pops out of it over the card with what was asked and what the tutor said. */
+/* The tutor's colour is saffron, the "?" and its bubble alike, so the bubble stands apart from the cream cards it lies
+   over. The "?" is made like the play buttons it sits among (.audio-btn): their size, flat, outlined as they are. */
 .tutor-btn {
   touch-action: none;
   -webkit-touch-callout: none;
+  width: 48px;
+  height: 48px;
+  background: var(--saffron);
+  color: var(--on-accent);
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+.prompt .tutor-btn {
+  border-color: var(--ink);
 }
 
 .tutor-btn .icon {
@@ -1216,17 +1228,11 @@ p {
   stroke-width: 3;
 }
 
+/* Listening: lit magenta, a recording light, and breathing as a playing word's button does. */
 .tutor-btn.listening {
-  background: var(--saffron);
-  transform: translate(2px, 2px);
-  box-shadow: 1px 1px 0 var(--ink);
+  background: var(--magenta);
+  color: var(--cream);
   animation: audio-playing 0.8s ease-in-out infinite alternate;
-}
-
-/* Beside the word's play buttons, the size they are. */
-.audio-group .tutor-btn {
-  width: 48px;
-  height: 48px;
 }
 
 /* A conversation tucked away into the "?": a dot on it, tapped to bring the bubble back out. */
@@ -1242,7 +1248,7 @@ p {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--saffron);
+  background: var(--magenta);
   border: var(--outline);
 }
 
@@ -1254,31 +1260,31 @@ p {
 
 /* Centred on the feedback's height, which is a little more than the "?"'s, so a one-line answer sits level with it. */
 .feedback.has-tutor {
-  padding-block: 18px;
-  padding-right: 66px;
+  padding-block: 20px;
+  padding-right: 70px;
 }
 
 .feedback.has-tutor > .tutor-btn {
   position: absolute;
-  top: calc(50% - 22px);
+  top: calc(50% - 24px);
   right: 12px;
 }
 
 /* Level with the meaning's first line (1.5rem at 1.45 line height, under the answer's 16px padding). */
 .answer.has-tutor > .tutor-btn {
   position: absolute;
-  top: calc(16px + (1.5rem * 1.45 - 44px) / 2);
+  top: calc(16px + (1.5rem * 1.45 - 48px) / 2);
   right: 0;
 }
 
 .answer.has-tutor > :first-child {
-  padding-right: 56px;
+  padding-right: 60px;
 }
 
 /* Otherwise in the corner of what's shown with the answer (a pattern's meaning, or its question). */
 .panel .has-tutor.tutor-corner {
   position: relative;
-  padding-right: 56px;
+  padding-right: 60px;
 }
 
 .has-tutor.tutor-corner > .tutor-btn {
@@ -1304,7 +1310,7 @@ p {
   z-index: 3;
   display: flex;
   flex-direction: column;
-  background: var(--cream);
+  background: var(--saffron);
   color: var(--on-accent);
   border: var(--outline);
   border-radius: 24px;
@@ -1341,7 +1347,7 @@ p {
   right: calc(var(--tail, 34px) - 11px);
   width: 16px;
   height: 16px;
-  background: var(--cream);
+  background: var(--saffron);
   border-top: var(--outline);
   border-left: var(--outline);
   border-top-left-radius: 4px;
@@ -1384,7 +1390,6 @@ p {
 }
 
 .tutor-you {
-  color: var(--line);
   font-weight: 600;
 }
 
@@ -1399,13 +1404,8 @@ p {
 }
 
 .tutor-status {
-  color: var(--line);
   font-size: 0.85rem;
   font-weight: 700;
-}
-
-.tutor-status.live {
-  color: #b01e4c;
 }
 
 .tutor-note {
@@ -1423,7 +1423,7 @@ p {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--magenta);
+  background: var(--ink);
   animation: tutor-dot 0.9s ease-in-out infinite;
 }
 
