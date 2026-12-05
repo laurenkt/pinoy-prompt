@@ -217,13 +217,14 @@ export function tutorFor(
 
   function draw(): void {
     const busy = status.kind === 'starting' || status.kind === 'listening';
-    button.classList.toggle('listening', busy);
+    // Lit only once the microphone gives sound, so getting it ready never looks like listening.
+    button.classList.toggle('listening', status.kind === 'listening');
     button.setAttribute('aria-pressed', String(busy));
     const line =
       status.kind === 'starting'
         ? h('p', { class: 'tutor-status' }, 'Getting the mic ready…')
         : status.kind === 'listening'
-          ? h('p', { class: 'tutor-status live' }, 'Listening. Let go to ask.')
+          ? h('p', { class: 'tutor-status' }, 'Listening. Let go to ask.')
           : status.kind === 'thinking'
             ? h('p', { class: 'tutor-status thinking' }, h('span', { class: 'dots', 'aria-label': 'Thinking' }, h('i'), h('i'), h('i')))
             : status.kind === 'note'
