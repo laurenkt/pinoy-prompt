@@ -8,7 +8,7 @@
 // voice whose spelling-to-sound rules are close to Tagalog's (Indonesian,
 // Malay, then Spanish) and let the UI say so.
 
-import { audioBusy, audioContext, audioRunning, clipsSupported, loadClip, msUntilHeard, playBuffer, runningContext, type Sound } from './audio-engine';
+import { audioBusy, audioContext, audioRunning, clipsSupported, decodeClip, loadClip, msUntilHeard, playBuffer, runningContext, type Sound } from './audio-engine';
 import clips from './clips.json';
 import thockFile from './sounds/tap-thock.mp3?inline';
 import { hapticTick } from './haptics';
@@ -157,26 +157,55 @@ export async function playUrl(url: string): Promise<void> {
 }
 
 /**
- * Play audio given as bytes (the tutor's spoken answer), as playUrl plays a recording: stop() and the sound switch
- * reach it, and screens see it as speaking(). Resolves once it has started, or couldn't.
+ * Play audio given as bytes, in pieces to be heard one after the other (the tutor's answer, read a few sentences at a
+ * time), as playUrl plays a recording: stop() and the sound switch reach it, and screens see it as speaking(). Each
+ * piece is decoded and their sound joined, rather than their bytes, which not every decoder reads past the first.
+ * Resolves once it has started, or couldn't.
  */
-export async function playAudio(bytes: ArrayBuffer, type = 'audio/mpeg'): Promise<void> {
-  const url = URL.createObjectURL(new Blob([bytes], { type }));
+export async function playAudio(pieces: ArrayBuffer[]): Promise<void> {
+  stop();
+  started = new Promise((resolve) => (reportStart = resolve));
+  const report = reportStart;
+  if (muted || !clipsSupported() || !pieces.length) return report(null);
+  const tapped = performance.now();
+  const mine = generation;
   try {
-    await playUrl(url);
+    const load = async () => {
+      // Up to a piece that won't decode: what came before it still plays.
+      const decoded = await Promise.allSettled(pieces.map((p) => decodeClip(p)));
+      const failed = decoded.findIndex((d) => d.status === 'rejected');
+      const buffers = decoded.slice(0, failed < 0 ? undefined : failed).map((d) => (d as PromiseFulfilledResult<AudioBuffer>).value);
+      if (!buffers.length) throw new Error('Nothing decoded');
+      const rate = buffers[0].sampleRate;
+      // One channel: the tutor's voice comes mono.
+      const joined = audioContext().createBuffer(1, buffers.reduce((n, b) => n + b.length, 0), rate);
+      const out = joined.getChannelData(0);
+      let at = 0;
+      for (const b of buffers) {
+        out.set(b.getChannelData(0), at);
+        at += b.length;
+      }
+      return joined;
+    };
+    if (!(await playLoaded(load, mine, tapped, report)) && mine === generation) report(null);
   } finally {
-    URL.revokeObjectURL(url);
+    if (loading === mine) loading = null;
   }
 }
 
 /** Play a clip unless stop() came first: whether it played, false if it couldn't load or start. */
 async function playClip(url: string, mine: number, tapped: number, report: (ms: number | null) => void): Promise<boolean> {
+  return playLoaded(() => loadClip(url), mine, tapped, report);
+}
+
+/** Play what `load` gives unless stop() came first: whether it played, false if it couldn't load or start. */
+async function playLoaded(load: () => Promise<AudioBuffer>, mine: number, tapped: number, report: (ms: number | null) => void): Promise<boolean> {
   // Made or resumed now, inside the tap, as the clip may only be ready after it.
   audioContext();
   // Counted as playing until the word starts, so a screen (or a lit button) waits for it.
   loading = mine;
   try {
-    const buffer = await loadClip(url);
+    const buffer = await load();
     if (mine !== generation) return true;
     // A context iOS won't start (outside a tap) plays nothing, so it counts as not played (play() has the voice read it).
     if (!(await audioRunning(audioContext()))) throw new Error('audio suspended');
@@ -253,6 +282,14 @@ function chimeSound(ctx: AudioContext): AudioBuffer {
     { at: 0, freq: 659.25, level: 0.12, decay: 0.07 },
     { at: 0.09, freq: 987.77, level: 0.12, decay: 0.07 },
   ]);
+}
+
+/**
+ * One short, soft note rising a little as it ends: the microphone is listening now, so speak (the tutor's "?"). Unlike
+ * the chime's two notes, which mean right.
+ */
+export function listeningSound(): void {
+  void playMade('listening', (ctx) => bell(ctx, 0.16, [{ at: 0, freq: 880, level: 0.08, decay: 0.05 }, { at: 0.05, freq: 1174.66, level: 0.06, decay: 0.04 }]));
 }
 
 /** How often the waiting sound comes while something is on its way. */

@@ -2,11 +2,12 @@
 // Guides in a study session: introduced with their explanation, then checked
 // with a gap to fill, a sentence to build, or an answer to recall.
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCard } from '../deck';
 import { buildTiles, drillSentence } from '../session';
 import { sessionScreen } from './session';
 import { button, fakeApp } from '../test/screen';
+import { browserTutorDeps } from './tutor';
 
 const choices = (root: HTMLElement) => [...root.querySelectorAll<HTMLButtonElement>('.choice')];
 const answerOf = (root: HTMLElement) => {
@@ -84,5 +85,21 @@ describe('a know-how card', () => {
     button(root, 'Got it, try one').click();
     expect(root.querySelector('.gap')).toBeNull();
     expect(choices(root).length).toBe(3);
+  });
+});
+
+describe('the tutor on a pattern', () => {
+  const saved = { ...browserTutorDeps };
+  beforeEach(() => Object.assign(browserTutorDeps, { key: () => 'sk-test', recordingSupported: () => true }));
+  afterEach(() => Object.assign(browserTutorDeps, saved));
+
+  it('offers the ? once the answer is shown, though there is no meaning to sit by', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const app = fakeApp(['gusto-ko-ito', 'kape', 'p-gusto']);
+    const root = sessionScreen(app, [{ kind: 'review', cardId: 'p-gusto', format: 'think' }]);
+    expect(root.querySelector('.tutor-btn')).toBeNull();
+    button(root, 'Show the answer').click();
+    expect(root.querySelector('.has-tutor > .tutor-btn')).not.toBeNull();
+    vi.unstubAllGlobals();
   });
 });

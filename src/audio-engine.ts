@@ -157,6 +157,11 @@ function decoderContext(): BaseAudioContext {
   return Offline ? new Offline(1, 1, context?.sampleRate ?? 48000) : audioContext(true);
 }
 
+/** Audio given as bytes (the tutor's answer), decoded as clips are but not kept: it's played once. */
+export function decodeClip(bytes: ArrayBuffer): Promise<AudioBuffer> {
+  return decoderContext().decodeAudioData(bytes);
+}
+
 /** A clip decoded and ready to play. Decoding starts on the first call, so calling it early loads ahead. */
 export function loadClip(url: string): Promise<AudioBuffer> {
   let buffer = decoded.get(url);

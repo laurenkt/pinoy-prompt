@@ -71,6 +71,7 @@ export function looksLikeKey(key: string): boolean {
  */
 export const PRICES: Record<string, { input: number; cachedInput: number; output: number }> = {
   'gpt-5.4-mini': { input: 0.75, cachedInput: 0.075, output: 4.5 },
+  'gpt-5.5': { input: 5, cachedInput: 0.5, output: 30 },
 };
 
 /** The token counts a Responses API answer reports. */
@@ -429,16 +430,18 @@ export async function transcribe(
   audio: Blob,
   language: AnswerLanguage | 'question' = 'en',
   fetchFn: typeof fetch = (...args) => fetch(...args),
+  /** Given up when this aborts (the tutor's card gone), as well as on the timeout. */
+  signal?: AbortSignal,
 ): Promise<string> {
   const form = new FormData();
   form.append('model', TRANSCRIBE_MODEL);
   if (language !== 'question') form.append('language', language);
   form.append('prompt', TRANSCRIBE_PROMPTS[language]);
   form.append('file', audio, 'answer.wav');
-  const body = await timed(TRANSCRIBE_TIMEOUT_MS, async (signal) => {
+  const body = await timed(TRANSCRIBE_TIMEOUT_MS, async (timeout) => {
     let response: Response;
     try {
-      response = await fetchFn(`${API}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal });
+      response = await fetchFn(`${API}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal: signal ? anySignal(signal, timeout) : timeout });
     } catch (e) {
       throw unreachable(e);
     }
@@ -450,52 +453,45 @@ export async function transcribe(
 }
 
 /**
- * The tutor on a card: hears the learner's question and answers out loud, in one model, so there is no speech-to-text
- * and text-to-speech in between. Billed per token, audio and text apart.
+ * The tutor on a card answers in text from a reasoning model, which can look things up in the app, and the text is
+ * then read aloud. One model that hears and speaks (gpt-audio-1.5) was quicker but answered follow-ups badly: it
+ * restated itself and made up Tagalog. The learner's question reaches it written out by speech-to-text.
  */
-export const TUTOR_MODEL = 'gpt-audio-1.5';
-/** gpt-audio-1.5's list prices, in US dollars per million tokens. */
-export const TUTOR_PRICES = { textInput: 2.5, audioInput: 32, textOutput: 10, audioOutput: 64 };
+export const TUTOR_MODEL = 'gpt-5.5';
+/** How hard it thinks: low was quicker by a few seconds but stretched patterns to fit words they don't ("mauna" as an -um- word); medium kept its Tagalog right. */
+const TUTOR_EFFORT = 'medium';
+/** Reads the tutor's answer aloud. */
+export const TUTOR_SPEECH_MODEL = 'gpt-4o-mini-tts';
+/**
+ * Text-to-speech's rough price per minute of speech, in US cents: OpenAI bills it by tokens but its answer doesn't say
+ * how many, so it's counted from the length of what was read, at about 15 characters a second.
+ */
+export const SPEECH_CENTS_PER_MINUTE = 1.5;
+const SPEECH_CHARS_PER_SECOND = 15;
 /** The tutor speaks as Marin, the voice the app's own clips use for its Filipina speaker. */
 const TUTOR_VOICE = 'marin';
-/** Hearing a question, maybe looking things up, and saying an answer, over a phone's connection. */
+const TUTOR_VOICE_INSTRUCTIONS =
+  'A warm, friendly Filipina tutor from Manila, chatting with a learner. Natural everyday pace, relaxed and kind, not a newsreader. English with a light Filipino accent; every Tagalog word said the native Manila way, with its own Tagalog stress and vowels, never anglicised.';
+/** Thinking, maybe looking things up, and answering, over a phone's connection. */
 const TUTOR_TIMEOUT_MS = 45000;
+/** Reading a few sentences aloud. */
+const SPEECH_TIMEOUT_MS = 20000;
 /** At most this many rounds of looking things up before the tutor has to answer with what it has. */
 const TUTOR_LOOKUPS = 3;
 
-/** The token counts a Chat Completions answer reports, with audio split out. */
-export interface ChatUsage {
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  prompt_tokens_details?: { audio_tokens?: number };
-  completion_tokens_details?: { audio_tokens?: number };
+/** What reading `text` aloud cost, in US dollars, estimated from its length (SPEECH_CENTS_PER_MINUTE). */
+export function speechCost(text: string): number {
+  return ((text.length / SPEECH_CHARS_PER_SECOND / 60) * SPEECH_CENTS_PER_MINUTE) / 100;
 }
 
-/** What a tutor request cost, in US dollars, from the usage OpenAI reported. */
-export function tutorCost(usage: ChatUsage | undefined): number {
-  if (!usage) return 0;
-  const audioIn = Math.min(positive(usage.prompt_tokens_details?.audio_tokens), positive(usage.prompt_tokens));
-  const audioOut = Math.min(positive(usage.completion_tokens_details?.audio_tokens), positive(usage.completion_tokens));
-  const p = TUTOR_PRICES;
-  return (
-    (audioIn * p.audioInput + (positive(usage.prompt_tokens) - audioIn) * p.textInput + audioOut * p.audioOutput + (positive(usage.completion_tokens) - audioOut) * p.textOutput) /
-    1e6
-  );
-}
-
-/** One message of a tutor conversation, as Chat Completions takes it. */
+/** One item of a tutor conversation, as the Responses API takes it: what was said, and the lookups between. */
 export type TutorMessage =
-  | { role: 'user'; content: string | { type: 'input_audio'; input_audio: { data: string; format: 'wav' } }[] }
-  | { role: 'assistant'; content: string | null; tool_calls?: ToolCall[] }
-  | { role: 'tool'; tool_call_id: string; content: string };
+  | { role: 'user' | 'assistant'; content: string }
+  | { type: 'function_call'; call_id: string; name: string; arguments: string }
+  | { type: 'function_call_output'; call_id: string; output: string }
+  | { type: 'reasoning'; id: string; encrypted_content: string; summary: unknown[] };
 
-interface ToolCall {
-  id: string;
-  type: 'function';
-  function: { name: string; arguments: string };
-}
-
-/** Something the tutor can look up in the app, as Chat Completions describes a function. */
+/** Something the tutor can look up in the app, described as a function. */
 export interface TutorTool {
   name: string;
   description: string;
@@ -503,25 +499,24 @@ export interface TutorTool {
 }
 
 export interface TutorAnswer {
-  /** What the tutor said, as text. */
+  /** What the tutor said. */
   said: string;
-  /** What it said, as MP3 bytes; null if it answered in text alone. */
-  audio: ArrayBuffer | null;
-  /** The messages to keep for the next question: any lookups, and the answer as text. */
+  /** The items to keep for the next question: any lookups, and the answer. */
   messages: TutorMessage[];
 }
 
 /**
  * Ask the tutor: `messages` is the conversation so far, ending with the learner's question. The tutor may call `tools`
- * (answered by `lookUp`, in the app, never sent anywhere else) a few times before it answers out loud. Sends the
- * instructions, the conversation and what the tools give back.
+ * (answered by `lookUp`, in the app, never sent anywhere else) a few times before it answers. Sends the instructions,
+ * the conversation and what the tools give back.
  */
 export async function askTutor(
   key: string,
   { instructions, messages, tools, lookUp, signal }: { instructions: string; messages: TutorMessage[]; tools: TutorTool[]; lookUp: (name: string, args: unknown) => string; signal?: AbortSignal },
   fetchFn: typeof fetch = (...args) => fetch(...args),
 ): Promise<TutorAnswer> {
-  type Answer = { choices?: { message?: { content?: string | null; audio?: { data?: string; transcript?: string }; tool_calls?: ToolCall[] } }[]; usage?: ChatUsage };
+  type Item = { type?: string; id?: string; call_id?: string; name?: string; arguments?: string; encrypted_content?: string; summary?: unknown[]; content?: { type?: string; text?: string }[] };
+  type Answer = { output?: Item[]; usage?: TokenUsage };
   const added: TutorMessage[] = [];
   return timed(TUTOR_TIMEOUT_MS, async (timeout) => {
     const both = signal ? anySignal(signal, timeout) : timeout;
@@ -529,52 +524,108 @@ export async function askTutor(
       const body = await readJson<Answer>(
         await post(
           key,
-          '/chat/completions',
+          '/responses',
           {
             model: TUTOR_MODEL,
-            modalities: ['text', 'audio'],
-            audio: { voice: TUTOR_VOICE, format: 'mp3' },
-            messages: [{ role: 'system', content: instructions }, ...messages, ...added],
-            tools: tools.map((t) => ({ type: 'function', function: t })),
+            reasoning: { effort: TUTOR_EFFORT },
+            instructions,
+            input: [...messages, ...added],
+            tools: tools.map((t) => ({ type: 'function', ...t })),
             // Out of lookups: answer with what it has.
             tool_choice: round < TUTOR_LOOKUPS ? 'auto' : 'none',
             store: false,
+            // Its thinking comes back sealed, to be handed back with the lookups, so it carries on from it rather than
+            // thinking it all again (nothing is kept at OpenAI to refer to).
+            include: ['reasoning.encrypted_content'],
           },
           fetchFn,
           both,
         ),
       );
-      addSpend(tutorCost(body.usage));
-      const message = body.choices?.[0]?.message;
-      if (message?.tool_calls?.length && round < TUTOR_LOOKUPS) {
-        added.push({ role: 'assistant', content: message.content ?? null, tool_calls: message.tool_calls });
-        for (const call of message.tool_calls) {
+      addSpend(tokenCost(TUTOR_MODEL, body.usage));
+      const calls = (body.output ?? []).filter((o) => o.type === 'function_call' && o.call_id && o.name);
+      if (calls.length && round < TUTOR_LOOKUPS) {
+        for (const r of body.output ?? []) {
+          if (r.type === 'reasoning' && r.id && r.encrypted_content) {
+            added.push({ type: 'reasoning', id: r.id, encrypted_content: r.encrypted_content, summary: r.summary ?? [] });
+          }
+        }
+        for (const call of calls) {
+          added.push({ type: 'function_call', call_id: call.call_id!, name: call.name!, arguments: call.arguments ?? '{}' });
           let args: unknown = {};
           try {
-            args = JSON.parse(call.function.arguments || '{}');
+            args = JSON.parse(call.arguments || '{}');
           } catch {
             // Looked up with nothing, which says what it can.
           }
           let result: string;
           try {
-            result = lookUp(call.function.name, args);
+            result = lookUp(call.name!, args);
           } catch {
             result = 'That lookup failed.';
           }
-          added.push({ role: 'tool', tool_call_id: call.id, content: result });
+          added.push({ type: 'function_call_output', call_id: call.call_id!, output: result });
         }
         continue;
       }
-      const said = (message?.audio?.transcript ?? message?.content ?? '').trim();
+      const said = (body.output ?? [])
+        .filter((o) => o.type === 'message')
+        .flatMap((o) => o.content ?? [])
+        .filter((c) => c.type === 'output_text')
+        .map((c) => c.text ?? '')
+        .join('')
+        .trim();
       if (!said) throw new AiError('other', 'The tutor answered without saying anything.');
-      let audio: ArrayBuffer | null = null;
-      if (message?.audio?.data) {
-        const bytes = Uint8Array.from(atob(message.audio.data), (c) => c.charCodeAt(0));
-        audio = bytes.buffer;
-      }
       added.push({ role: 'assistant', content: said });
-      return { said, audio, messages: added };
+      // The thinking was for this answer's lookups: the conversation after carries on from what was said.
+      return { said, messages: added.filter((m) => !('type' in m) || m.type !== 'reasoning') };
     }
+  });
+}
+
+/** An answer split into sentences, merged up to about this long, so each is read aloud at once and together. */
+const SPEECH_PIECE_CHARS = 140;
+
+/** Split `text` into sentences, merging short ones, to read aloud in pieces at once. */
+export function speechPieces(text: string): string[] {
+  const sentences = text.match(/[^.!?]+(?:[.!?]+["'”’)]*|$)\s*/g) ?? [text];
+  const pieces: string[] = [];
+  for (const sentence of sentences) {
+    const last = pieces.length - 1;
+    if (last >= 0 && pieces[last].length + sentence.length <= SPEECH_PIECE_CHARS) pieces[last] += sentence;
+    else pieces.push(sentence);
+  }
+  return pieces.map((p) => p.trim()).filter(Boolean);
+}
+
+/**
+ * The tutor's answer read aloud, as MP3 pieces in order (a sentence or two each), to be played one after the other
+ * (playAudio). They're read at once, so a long answer takes about as long to come as its longest piece. Sends only
+ * the text.
+ */
+export async function speakTutor(key: string, text: string, signal?: AbortSignal, fetchFn: typeof fetch = (...args) => fetch(...args)): Promise<ArrayBuffer[]> {
+  return timed(SPEECH_TIMEOUT_MS, async (timeout) => {
+    const both = signal ? anySignal(signal, timeout) : timeout;
+    const read = async (piece: string) => {
+      const response = await post(
+        key,
+        '/audio/speech',
+        { model: TUTOR_SPEECH_MODEL, voice: TUTOR_VOICE, instructions: TUTOR_VOICE_INSTRUCTIONS, input: piece, response_format: 'mp3' },
+        fetchFn,
+        both,
+      );
+      let bytes: ArrayBuffer;
+      try {
+        bytes = await response.arrayBuffer();
+      } catch (e) {
+        throw unreachable(e);
+      }
+      // Counted as each piece comes, as OpenAI bills it even if another piece fails.
+      addSpend(speechCost(piece));
+      return bytes;
+    };
+    // In order, to be decoded one by one and played as one (playAudio): joined as bytes, not every browser reads past the first.
+    return Promise.all(speechPieces(text).map(read));
   });
 }
 
