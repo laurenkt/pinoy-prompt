@@ -1252,20 +1252,22 @@ p {
   position: relative;
 }
 
+/* Centred on the feedback's height, which is a little more than the "?"'s, so a one-line answer sits level with it. */
 .feedback.has-tutor {
-  min-height: 68px;
+  padding-block: 18px;
   padding-right: 66px;
 }
 
 .feedback.has-tutor > .tutor-btn {
   position: absolute;
-  top: 12px;
+  top: calc(50% - 22px);
   right: 12px;
 }
 
+/* Level with the meaning's first line (1.5rem at 1.45 line height, under the answer's 16px padding). */
 .answer.has-tutor > .tutor-btn {
   position: absolute;
-  top: 0;
+  top: calc(16px + (1.5rem * 1.45 - 44px) / 2);
   right: 0;
 }
 
@@ -1283,6 +1285,11 @@ p {
   position: absolute;
   top: 0;
   right: 0;
+}
+
+/* What the bubble lies over is set aside while it's out, rather than peeking past its edges. */
+.tutor-under {
+  visibility: hidden;
 }
 
 .panel:has(> .tutor-bubble:not([hidden])) {
@@ -1401,8 +1408,9 @@ p {
   color: #b01e4c;
 }
 
-.tutor-status.note {
+.tutor-note {
   color: var(--on-accent);
+  font-weight: 700;
 }
 
 .tutor-status .dots {
