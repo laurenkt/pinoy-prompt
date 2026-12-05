@@ -114,6 +114,8 @@ export function tutorFor(
   let heard = false;
   /** Pressed while the tutor thinks: only a tap, to bring out or tuck away the bubble. */
   let tapOnly = false;
+  /** What the open bubble lies over, set aside (place()). */
+  const under: Element[] = [];
 
   const button: HTMLButtonElement = h(
     'button',
@@ -163,6 +165,7 @@ export function tutorFor(
   /** Lay the bubble over the panel the "?" is in, under the "?" (or over it, without room below), its tail on the "?". */
   function place(): void {
     const panel = button.closest<HTMLElement>('.panel');
+    uncover();
     if (bubble.hidden || !panel) return;
     if (bubble.parentElement !== panel) panel.prepend(bubble);
     const p = panel.getBoundingClientRect();
@@ -172,9 +175,39 @@ export function tutorFor(
     const up = below < 320 && b.top > below;
     bubble.classList.toggle('above', up);
     bubble.style.top = up ? '' : `${b.bottom - p.top + 12}px`;
-    bubble.style.bottom = up ? `${p.bottom - b.top + 12}px` : '';
+    // Clear of the line over the answer just above the "?", its tail pointing across it.
+    bubble.style.bottom = up ? `${p.bottom - b.top + 26}px` : '';
     bubble.style.maxHeight = `${Math.max(160, (up ? b.top : below) - 28)}px`;
     bubble.style.setProperty('--tail', `${p.right - (b.left + b.width / 2)}px`);
+    // What it lies over is set aside while it's out, rather than left peeking past its edges (the rest of a card, half
+    // a line of text); what the learner still needs (the ratings, a button) stays.
+    const r = bubble.getBoundingClientRect();
+    for (const x of covered(panel)) {
+      const needed = [...x.el.querySelectorAll('button, a, input, textarea, select')].some((e) => !e.closest('.audio-group'));
+      // Only what it lies over much of: one it just overlaps the edge of stays, as a card under a card would.
+      const over = Math.min(r.bottom, x.bottom) - Math.max(r.top, x.top);
+      const left = x.bottom - x.top - over;
+      if (over > 0 && (over >= (x.bottom - x.top) * 0.4 || left < 40) && !needed) {
+        x.el.classList.add('tutor-under');
+        under.push(x.el);
+      }
+    }
+  }
+
+  /** Bring back what the bubble lay over. */
+  function uncover(): void {
+    for (const el of under) el.classList.remove('tutor-under');
+    under.length = 0;
+  }
+
+  /** The blocks of the panel the bubble can lie over: its parts, down into the one the "?" is in. */
+  function covered(within: Element): { el: Element; top: number; bottom: number }[] {
+    return [...within.children].flatMap((el) => {
+      if (el === bubble || el === button) return [];
+      if (el.contains(button)) return covered(el);
+      const { top, bottom } = el.getBoundingClientRect();
+      return bottom > top ? [{ el, top, bottom }] : [];
+    });
   }
 
   function draw(): void {
@@ -189,7 +222,7 @@ export function tutorFor(
           : status.kind === 'thinking'
             ? h('p', { class: 'tutor-status thinking' }, h('span', { class: 'dots', 'aria-label': 'Thinking' }, h('i'), h('i'), h('i')))
             : status.kind === 'note'
-              ? h('p', { class: 'tutor-status note' }, status.text)
+              ? h('p', { class: 'tutor-note' }, status.text)
               : null;
     const more =
       turns.length > 0 && status.kind === 'idle' ? h('p', { class: 'tutor-status' }, 'Hold the ? to ask more. Tap to tuck away.') : null;
@@ -202,6 +235,7 @@ export function tutorFor(
     if (!bubble.hidden && hidden && closed && !bubble.classList.contains('tucking')) {
       bubble.classList.remove('opening');
       bubble.classList.add('tucking');
+      uncover();
       // Hidden once it has shrunk (animationend), or now where nothing animates (reduced motion, a test).
       const name = getComputedStyle(bubble).animationName;
       if (name && name !== 'none') {
@@ -431,6 +465,7 @@ export function tutorFor(
       if (gone) return;
       gone = true;
       drop();
+      uncover();
       asking?.abort();
       turns.length = 0;
       messages.length = 0;

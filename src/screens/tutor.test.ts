@@ -291,6 +291,31 @@ describe('the tutor', () => {
     expect(deps.transcribe).not.toHaveBeenCalled();
   });
 
+  it('sets aside what it lies over much of, but not what it only overlaps the edge of or what is still needed', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    const [spot, hook, card, ratings] = ['spot', 'hook', 'card', 'ratings'].map((c) => Object.assign(document.createElement('div'), { className: c }));
+    ratings.append(document.createElement('button'));
+    spot.append(tutor.button);
+    panel.append(spot, hook, card, ratings);
+    document.body.replaceChildren(panel);
+    // The bubble from 100 to 200; the hook mostly under it, the card only its top edge, the ratings half.
+    const rects = new Map<Element, [number, number]>([[panel, [0, 600]], [tutor.button, [40, 84]], [hook, [150, 230]], [card, [190, 320]], [ratings, [100, 300]]]);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const [top, bottom] = this === tutor.bubble ? [100, 200] : (rects.get(this) ?? [0, 0]);
+      return { top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON() {} } as DOMRect;
+    });
+    await hold(tutor.button);
+    expect(hook.classList.contains('tutor-under')).toBe(true);
+    expect(card.classList.contains('tutor-under')).toBe(false);
+    expect(ratings.classList.contains('tutor-under')).toBe(false);
+    // Back once it's tucked away.
+    tutor.bubble.click();
+    expect(hook.classList.contains('tutor-under')).toBe(false);
+  });
+
   it('shrinks into the ? as it tucks away, then hides', async () => {
     const deps = fakeDeps();
     const tutor = tutorOn(deps);
