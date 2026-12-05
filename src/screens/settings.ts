@@ -1,7 +1,7 @@
 import type { App } from '../app';
 import { allowBadge, badgePermission, badgeSupported } from '../badge';
 import { getCard } from '../deck';
-import { CENTS_PER_MINUTE, forgetApiKey, getApiKey, getSpend, setApiKey } from '../openai';
+import { CENTS_PER_MINUTE, chooseLiveTutor, forgetApiKey, getApiKey, getSpend, liveTutorChosen, setApiKey } from '../openai';
 import { lastStartDelay, play, voiceQuality } from '../speech';
 import { applyAudioMode } from './quiet';
 import { backupFileName, exportBackup, importBackup, reset } from '../store';
@@ -236,6 +236,21 @@ export function keyForm(onChange: () => void): HTMLElement {
         h('div', { class: 'stat' }, h('span', { class: 'stat-value' }, dollars(spend.total)), h('span', { class: 'stat-label' }, 'all time')),
       ),
       h('p', { class: 'muted small' }, "An estimate of what this app has used on this device, from OpenAI's prices. Your OpenAI account shows the real bill."),
+      h(
+        'label',
+        { class: 'toggle' },
+        h('input', {
+          type: 'checkbox',
+          checked: liveTutorChosen(),
+          onchange: (e: Event) => chooseLiveTutor((e.target as HTMLInputElement).checked),
+        }),
+        h('span', null, 'Live tutor voice'),
+      ),
+      h(
+        'p',
+        { class: 'muted small' },
+        `The tutor on a card's ? talks live, as Chat does, at about ${CENTS_PER_MINUTE}¢ a minute while it's open. Off, it reads each answer aloud instead, in a voice that says Tagalog more carefully.`,
+      ),
       h(
         'button',
         {

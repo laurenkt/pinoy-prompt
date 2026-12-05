@@ -3,7 +3,7 @@
 // its Tap sounds switch turns the button tick off, the saved key shows what OpenAI has cost, and the icon badge asks for notifications.
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { addSpend, setApiKey } from '../openai';
+import { addSpend, liveTutorChosen, setApiKey } from '../openai';
 import { stop, tickOnPress } from '../speech';
 import { FakeAudioContext, ticks } from '../test/fake-audio';
 import { h } from '../ui';
@@ -75,6 +75,23 @@ it('shows the estimated OpenAI spend beside the saved key', () => {
   expect(stats).toEqual(['$1.23this month', '$1.24all time']);
   expect(root.textContent).toContain('An estimate');
   expect([...root.querySelectorAll('button')].some((b) => b.textContent === 'Forget key')).toBe(true);
+  localStorage.clear();
+});
+
+it('switches the tutor between talking live and reading answers aloud, with a key saved', () => {
+  localStorage.clear();
+  setApiKey('sk-proj-abcdefghijklmnopqrstuvwxyz0123');
+  const root = settingsScreen(fakeApp());
+  const live = [...root.querySelectorAll('label.toggle')].find((l) => l.textContent === 'Live tutor voice')!.querySelector('input')!;
+  expect(live.checked).toBe(true);
+  const flip = (on: boolean) => {
+    live.checked = on;
+    live.dispatchEvent(new Event('change'));
+  };
+  flip(false);
+  expect(liveTutorChosen()).toBe(false);
+  flip(true);
+  expect(liveTutorChosen()).toBe(true);
   localStorage.clear();
 });
 

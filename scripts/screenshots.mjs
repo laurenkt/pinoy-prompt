@@ -162,6 +162,8 @@ async function askTutor(page, answer) {
       key: () => 'sk-screenshot-0000000000000000000000',
       recordingSupported: () => true,
       microphoneAllowed: () => true,
+      // One question at a time, which looks the same as talking live and needs no call.
+      liveTutor: () => false,
       record: ({ onListening }) => {
         setTimeout(() => onListening?.(), 50);
         let done;

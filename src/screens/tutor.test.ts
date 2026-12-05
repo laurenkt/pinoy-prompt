@@ -8,7 +8,7 @@ import type { RecorderEvents, Take } from '../recorder';
 import { button, drillScope, fakeApp, flush, noMic } from '../test/screen';
 import { practiceScreen } from './practice';
 import { sessionScreen } from './session';
-import { browserTutorDeps, TAP_MS, tutorAvailable, tutorFor, type TutorDeps } from './tutor';
+import { browserTutorDeps, hangUpTutor, TAP_MS, tutorAvailable, tutorFor, type TutorDeps } from './tutor';
 
 let clock = 0;
 let takes: { events: RecorderEvents; done(take: Take): void }[];
@@ -40,6 +40,10 @@ function fakeDeps(over: Partial<TutorDeps> = {}): TutorDeps {
     wakeAudio: vi.fn(),
     microphoneAllowed: () => true,
     askMicrophone: vi.fn(async () => true),
+    liveTutor: () => false,
+    startCall: vi.fn(),
+    callDeps: {} as TutorDeps['callDeps'],
+    holdAudio: vi.fn(),
     after: (_ms, fn) => {
       timers.push(fn);
       return () => (timers = timers.filter((t) => t !== fn));
@@ -370,6 +374,218 @@ describe('the tutor', () => {
     await flush();
     expect(deps.playAudio).not.toHaveBeenCalled();
     expect(tutor.bubble.textContent).not.toContain('Late.');
+  });
+});
+
+describe('the live tutor', () => {
+  type Events = Parameters<TutorDeps['startCall']>[2];
+  type Options = Parameters<TutorDeps['startCall']>[1];
+  let calls: {
+    options: Options;
+    events: Events;
+    call: { setMuted: ReturnType<typeof vi.fn>; hangUp: ReturnType<typeof vi.fn>; append: ReturnType<typeof vi.fn> };
+    connected: boolean;
+    connect(): Promise<void>;
+  }[];
+
+  function liveDeps(over: Partial<TutorDeps> = {}): TutorDeps {
+    calls = [];
+    return fakeDeps({
+      liveTutor: () => true,
+      startCall: vi.fn((_key: string, options: Options, events: Events) => {
+        const call = { setMuted: vi.fn(), hangUp: vi.fn(() => events.onEnded()), append: vi.fn() };
+        let connected!: () => void;
+        const ready = new Promise<void>((r) => (connected = r));
+        const entry = {
+          options,
+          events,
+          call,
+          connected: false,
+          connect: async () => {
+            entry.connected = true;
+            connected();
+            await flush();
+            events.onStarted();
+          },
+        };
+        calls.push(entry);
+        return ready.then(() => call);
+      }) as unknown as TutorDeps['startCall'],
+      ...over,
+    });
+  }
+
+  /** Hold the "?" past a tap, the call connecting meanwhile, say `asked`, then let go. */
+  async function ask(button: HTMLElement, asked = 'What about papunta?') {
+    button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    elapse();
+    const c = calls.at(-1)!;
+    if (!c.connected) await c.connect();
+    c.events.onTranscript('you', asked, 0, 900);
+    button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
+    await flush();
+    return c;
+  }
+
+  it('talks live: the question heard while the ? is held, its answer as it speaks, with the lookups behind it', async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    // Called inside the touch, so iOS lets the voice play; nothing heard until it's held past a tap.
+    expect(deps.startCall).toHaveBeenCalledTimes(1);
+    const c = calls[0];
+    expect(c.options.instructions).toContain('pumunta = to go (somewhere)');
+    expect(c.options.greeting).toBeUndefined();
+    expect(c.options.backend?.instructions).toContain('answering "papunta"');
+    expect(c.options.backend?.tools.map((t) => t.name)).toContain('find_cards');
+    expect(deps.holdAudio).toHaveBeenCalledWith(true);
+    elapse();
+    expect(tutor.bubble.textContent).toContain('Getting the mic ready');
+    await c.connect();
+    expect(c.call.setMuted).toHaveBeenLastCalledWith(false);
+    expect(deps.listeningSound).toHaveBeenCalledTimes(1);
+    expect(tutor.bubble.textContent).toContain('Listening');
+    c.events.onTranscript('you', 'What about papunta?', 0, 900);
+    tutor.button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
+    expect(c.call.setMuted).toHaveBeenLastCalledWith(true);
+    expect(tutor.bubble.querySelector('.dots')).not.toBeNull();
+    c.events.onTranscript('ai', 'Papunta means', 1500, 2000);
+    c.events.onTranscript('ai', ' on the way.', 2000, 2600);
+    expect(tutor.bubble.querySelector('.tutor-you')?.textContent).toBe('What about papunta?');
+    expect(tutor.bubble.querySelector('.tutor-says')?.textContent).toBe('Papunta means on the way.');
+    expect(tutor.bubble.querySelector('.dots')).toBeNull();
+    // Its lookups are the tutor's own (read-only, tested in tutor.test.ts).
+    expect(c.events.onToolCall!('find_cards', { query: 'pumunta' })).toContain('pumunta');
+  });
+
+  it("hangs up a call a tap only opened, and calls again for a follow-up after it's tucked away, told what was said", async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    await hold(tutor.button, 100);
+    expect(calls[0].call.hangUp).not.toHaveBeenCalled();
+    await flush();
+    expect(deps.holdAudio).toHaveBeenLastCalledWith(false);
+    expect(tutor.bubble.textContent).toContain('Hold the ? while you ask');
+    const c = await ask(tutor.button);
+    c.events.onTranscript('ai', 'Papunta means on the way.', 1500, 2600);
+    tutor.bubble.click();
+    expect(c.call.hangUp).toHaveBeenCalled();
+    expect(tutor.bubble.hidden).toBe(true);
+    const next = await ask(tutor.button, 'And kumain?');
+    expect(next).not.toBe(c);
+    expect(next.options.instructions).toContain('Learner: What about papunta?');
+    expect(next.options.instructions).toContain('You: Papunta means on the way.');
+    next.events.onTranscript('ai', 'Kumain is to eat.', 1000, 1800);
+    expect([...tutor.bubble.querySelectorAll('.tutor-says')].map((p) => p.textContent)).toEqual(['Papunta means on the way.', 'Kumain is to eat.']);
+  });
+
+  it('hangs up when nothing has been said for a while, and when the card goes', async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    const c = await ask(tutor.button);
+    c.events.onTranscript('ai', 'Sure.', 1000, 1500);
+    elapse();
+    expect(c.call.hangUp).toHaveBeenCalled();
+    const next = await ask(tutor.button);
+    tutor.dispose();
+    expect(next.call.hangUp).toHaveBeenCalled();
+  });
+
+  it('tucked away while it thinks, hangs up and gives up the answer, leaving nothing waiting', async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    const c = await ask(tutor.button);
+    expect(tutor.bubble.querySelector('.dots')).not.toBeNull();
+    tutor.bubble.click();
+    expect(c.call.hangUp).toHaveBeenCalled();
+    expect(deps.holdAudio).toHaveBeenLastCalledWith(false);
+    // An answer from the call hung up is not shown.
+    c.events.onTranscript('ai', 'Papunta means on the way.', 1500, 2600);
+    await hold(tutor.button, 100);
+    expect(tutor.bubble.hidden).toBe(false);
+    expect(tutor.bubble.querySelector('.dots')).toBeNull();
+    expect(tutor.bubble.querySelector('.tutor-says')).toBeNull();
+  });
+
+  it('says so when the call ends under a question, rather than leaving it waiting', async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    const c = await ask(tutor.button);
+    c.events.onEnded();
+    expect(tutor.bubble.querySelector('.dots')).toBeNull();
+    expect(tutor.bubble.textContent).toContain('The call ended');
+    // Ended with nothing asked, it says nothing.
+    const quiet = tutorOn(liveDeps());
+    const d = await ask(quiet.button);
+    d.events.onTranscript('ai', 'Sure.', 1000, 1500);
+    d.events.onEnded();
+    expect(quiet.bubble.textContent).not.toContain('The call ended');
+  });
+
+  it("hangs up a question let go before the call could hear it, and one the press was taken from", async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    elapse();
+    const c = calls[0];
+    tutor.button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
+    expect(c.options.signal?.aborted).toBe(true);
+    expect(tutor.bubble.textContent).toContain("until it says it's listening");
+    // Connecting after all, it's hung up at once.
+    await c.connect();
+    expect(c.call.hangUp).toHaveBeenCalled();
+    // The press taken away mid-question: GPT-Live heard it start, so the call ends rather than answer half of it.
+    const other = tutorOn(liveDeps());
+    other.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    elapse();
+    const d = calls[0];
+    await d.connect();
+    d.events.onTranscript('you', 'What ab', 0, 400);
+    other.button.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }));
+    expect(d.call.hangUp).toHaveBeenCalled();
+    expect(other.bubble.querySelector('.dots')).toBeNull();
+  });
+
+  it('gives up a call still connecting when the card goes', async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    const c = calls[0];
+    tutor.dispose();
+    expect(c.options.signal?.aborted).toBe(true);
+    expect(deps.holdAudio).toHaveBeenLastCalledWith(false);
+    await c.connect();
+    expect(c.call.hangUp).toHaveBeenCalled();
+  });
+
+  it('is hung up from outside (leaving the screen, the app put away), one call at a time across cards', async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    const c = await ask(tutor.button);
+    hangUpTutor();
+    expect(c.call.hangUp).toHaveBeenCalled();
+    expect(tutor.bubble.textContent).toContain('The call ended');
+    // Nothing going: nothing to do.
+    hangUpTutor();
+    expect(c.call.hangUp).toHaveBeenCalledTimes(1);
+    // A second card's tutor calling hangs up the first's.
+    const first = await ask(tutor.button);
+    const second = tutorOn(deps);
+    second.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    expect(first.call.hangUp).toHaveBeenCalled();
+  });
+
+  it("says why when the call can't be made, or drops", async () => {
+    const deps = liveDeps();
+    const tutor = tutorOn(deps);
+    const c = await ask(tutor.button);
+    c.events.onEnded(new AiError('network', 'The call dropped.'));
+    expect(tutor.bubble.textContent).toContain('connection');
+    const failing = liveDeps({ startCall: vi.fn(async () => Promise.reject(new AiError('key', 'bad'))) as unknown as TutorDeps['startCall'] });
+    const other = tutorOn(failing);
+    other.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    await flush();
+    expect(other.bubble.textContent).toContain('key');
   });
 });
 
