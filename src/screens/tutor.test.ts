@@ -27,6 +27,8 @@ function fakeDeps(over: Partial<TutorDeps> = {}): TutorDeps {
     askTutor: vi.fn(async () => ({ said: 'Papunta means on the way.', audio: new ArrayBuffer(4), messages: [{ role: 'assistant', content: 'Papunta means on the way.' } as TutorMessage] })),
     playAudio: vi.fn(async () => {}),
     wakeAudio: vi.fn(),
+    microphoneAllowed: () => true,
+    askMicrophone: vi.fn(async () => true),
     ...over,
   };
 }
@@ -112,6 +114,45 @@ describe('the tutor', () => {
     expect(tutor.bubble.textContent).toContain('Hold the ? while you ask your question');
   });
 
+  it('asks for the microphone on the first press, rather than over a question held to ask', async () => {
+    let allowed = false;
+    const deps = fakeDeps({ microphoneAllowed: () => allowed });
+    const tutor = tutorOn(deps);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    expect(deps.askMicrophone).toHaveBeenCalled();
+    expect(deps.record).not.toHaveBeenCalled();
+    tutor.button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
+    await flush();
+    expect(tutor.bubble.textContent).toContain('Ready. Hold the ? and ask');
+    allowed = true;
+    await hold(tutor.button);
+    expect(deps.askTutor).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws the take away when let go before the microphone gave sound, rather than calling it a dead microphone", async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    clock += 2000;
+    tutor.button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
+    await flush();
+    expect(deps.askTutor).not.toHaveBeenCalled();
+    expect(tutor.bubble.textContent).toContain("until it says it's listening");
+  });
+
+  it('sends nothing when the card goes while the question is being made ready', async () => {
+    const deps = fakeDeps();
+    const tutor = tutorOn(deps);
+    tutor.button.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1 }));
+    takes[0].events.onListening!();
+    clock += 1500;
+    tutor.button.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1 }));
+    tutor.dispose();
+    for (let i = 0; i < 5; i++) await flush();
+    expect(deps.askTutor).not.toHaveBeenCalled();
+    expect(deps.transcribe).not.toHaveBeenCalled();
+  });
+
   it("says so when it heard nothing, and when OpenAI couldn't answer", async () => {
     const deps = fakeDeps({ askTutor: vi.fn(async (): Promise<never> => Promise.reject(new AiError('network', 'down'))) });
     const tutor = tutorOn(deps);
@@ -156,7 +197,7 @@ describe('the tutor on Study and Drills', () => {
     // Shown the hook, the conversation is still there.
     button(root, 'Show memory hook').click();
     expect(root.querySelector('.tutor-says')).not.toBeNull();
-    expect(vi.mocked(browserTutorDeps.askTutor).mock.calls[0][1].instructions).toContain('rated themselves');
+    expect(vi.mocked(browserTutorDeps.askTutor).mock.calls[0][1].instructions).toContain('turned it over to check the answer');
   });
 
   it('is gone with the mic or the sound off', () => {

@@ -47,7 +47,7 @@ describe('the tutor', () => {
     expect(tutorLookUp(progress, now, 'words_i_know', {})).toMatch(/^2 words and phrases met\. .*pumunta = to go/);
     const overview = tutorLookUp(progress, now, 'my_progress', {});
     expect(overview).toContain('Met 2 of');
-    expect(overview).toContain('pumunta (to go (somewhere)), forgotten 1 times');
+    expect(overview).toContain('pumunta (to go (somewhere)), forgotten 1 times when read');
     expect(tutorLookUp(progress, now, 'delete_everything', {})).toBe('There is no "delete_everything" lookup.');
     expect(JSON.stringify(progress)).toBe(before);
   });

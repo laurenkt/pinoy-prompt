@@ -637,6 +637,8 @@ export function practiceScreen(
   /** Next question, keeping this one and its pick to look back at. */
   function advance(): void {
     hold();
+    // Whatever was playing goes with the question, the tutor's answer too.
+    stop();
     stopListening();
     settle(spokenRight);
     done++;
@@ -709,6 +711,11 @@ export function practiceScreen(
   }
 
   function draw(): void {
+    // Neither of these has a question on screen, so a tutor still about one goes.
+    if (!current || waiting) {
+      tutor?.tutor.dispose();
+      tutor = null;
+    }
     if (!current) root.replaceChildren(tooFew());
     // An answer said into the box goes to OpenAI only on a listening or recall question, and with a key to send it.
     else if (waiting) root.replaceChildren(h('div', { class: 'session' }, ...header(), micWaiting((modes().includes('listen') || modes().includes('recall')) && hearMeaning() !== null)));

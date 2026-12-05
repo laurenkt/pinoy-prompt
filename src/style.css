@@ -1207,7 +1207,6 @@ p {
    speech bubble that pops out under the card with what was asked and what the tutor said. The heading keeps its room
    (and centred ones stay centred) while the question is asked too, so nothing moves when it shows. */
 .prompt.has-tutor .eyebrow {
-  position: relative;
   min-height: 36px;
   padding-right: 52px;
 }
@@ -1216,19 +1215,12 @@ p {
   padding-left: 52px;
 }
 
+/* An icon button (.icon-btn) in the card's corner, as far in from its top as from its side. */
 .tutor-btn {
   position: absolute;
-  top: -8px;
-  right: -6px;
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  background: var(--cream);
-  color: var(--on-accent);
-  border: var(--outline);
-  border-radius: 14px;
-  box-shadow: var(--shadow);
+  top: 12px;
+  right: 12px;
+  z-index: 1;
   touch-action: none;
   -webkit-touch-callout: none;
 }
@@ -1239,17 +1231,12 @@ p {
   stroke-width: 3;
 }
 
-.tutor-btn:active,
-.tutor-btn.listening {
-  transform: translate(2px, 2px);
-  box-shadow: 1px 1px 0 var(--ink);
-}
-
 .tutor-btn.listening {
   background: var(--saffron);
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--ink);
   animation: audio-playing 0.8s ease-in-out infinite alternate;
 }
-
 
 .tutor-btn.waiting {
   visibility: hidden;
@@ -1266,7 +1253,10 @@ p {
   margin: -4px 0 14px;
   font-size: 0.95rem;
   font-weight: 600;
-  transform-origin: calc(100% - 30px) 0;
+  transform-origin: calc(100% - 34px) 0;
+}
+
+.tutor-bubble.opening {
   animation: tutor-pop 0.18s ease-out;
 }
 
@@ -1279,7 +1269,7 @@ p {
   content: '';
   position: absolute;
   top: -10px;
-  right: 22px;
+  right: 26px;
   width: 16px;
   height: 16px;
   background: var(--cream);
@@ -1363,7 +1353,7 @@ p {
 
 @media (prefers-reduced-motion: reduce) {
   .tutor-btn.listening,
-  .tutor-bubble,
+  .tutor-bubble.opening,
   .tutor-status .dots i {
     animation: none;
   }

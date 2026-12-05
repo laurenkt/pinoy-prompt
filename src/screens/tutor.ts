@@ -6,6 +6,7 @@
 import { audioContext, clipsSupported } from '../audio-engine';
 import { AiError, askTutor, errorText, getApiKey, transcribe, type TutorMessage } from '../openai';
 import type { Progress } from '../progress-schema';
+import { askMicrophone, microphoneAllowed } from '../microphone';
 import { record, recordingSupported, RecordError, toWav, type Recording } from '../recorder';
 import { playAudio, stop } from '../speech';
 import { TUTOR_TOOLS, tutorInstructions, tutorLookUp, type TutorCard } from '../tutor';
@@ -25,6 +26,10 @@ export interface TutorDeps {
   playAudio(bytes: ArrayBuffer): Promise<void>;
   /** Start the shared audio inside the learner's letting go, a tap to iOS, so the answer can play when it comes. */
   wakeAudio(): void;
+  /** Whether the microphone would open without the browser asking (microphone.ts). */
+  microphoneAllowed(): boolean;
+  /** Ask for the microphone now, so the browser's question never comes in the middle of a question held to ask. */
+  askMicrophone(): Promise<boolean>;
 }
 
 export const browserTutorDeps: TutorDeps = {
@@ -37,6 +42,8 @@ export const browserTutorDeps: TutorDeps = {
   wakeAudio: () => {
     if (clipsSupported()) audioContext();
   },
+  microphoneAllowed,
+  askMicrophone,
 };
 
 /** Whether a card can offer the tutor: a key to ask with, and the mic and sound both on. */
@@ -92,7 +99,7 @@ export function tutorFor(
     'button',
     {
       type: 'button',
-      class: 'tutor-btn',
+      class: 'icon-btn tutor-btn',
       'aria-label': 'Ask the tutor: hold and speak',
       title: 'Hold to ask about this card',
       // It opens the microphone, so it makes no tap sound of its own (tickOnPress).
@@ -101,6 +108,7 @@ export function tutorFor(
     icon('ask'),
   );
   const bubble = h('div', { class: 'tutor-bubble', role: 'log', 'aria-live': 'polite', hidden: true });
+  bubble.addEventListener('animationend', () => bubble.classList.remove('opening'));
 
   function draw(): void {
     const busy = status.kind === 'starting' || status.kind === 'listening';
@@ -118,7 +126,10 @@ export function tutorFor(
               : null;
     const more = turns.length > 0 && status.kind === 'idle' ? h('p', { class: 'tutor-status' }, 'Hold the ? to ask more.') : null;
     bubble.replaceChildren(...turns.map((t) => h('p', { class: t.who === 'you' ? 'tutor-you' : 'tutor-says' }, t.text)), ...[line, more].filter((n) => n !== null));
-    bubble.hidden = !turns.length && status.kind === 'idle';
+    const hidden = !turns.length && status.kind === 'idle';
+    // It pops out of the "?" as it first shows, not on every change after.
+    if (bubble.hidden && !hidden) bubble.classList.add('opening');
+    bubble.hidden = hidden;
   }
 
   function show(next: Status): void {
@@ -132,6 +143,16 @@ export function tutorFor(
     onPress?.();
     // The tutor's last answer (or the card's word) stops for the new question.
     stop();
+    // The phone's own question about the microphone comes now, over this press, rather than in the middle of the next.
+    if (!deps.microphoneAllowed()) {
+      show({ kind: 'note', text: 'Allow the microphone, then hold the ? and ask your question.' });
+      // As askForMicrophone (speak.ts) asks for a round: false is the card gone meanwhile, a throw is refused.
+      deps.askMicrophone().then(
+        (asked) => asked && show({ kind: 'note', text: 'Ready. Hold the ? and ask your question.' }),
+        () => show({ kind: 'note', text: PROBLEMS.denied }),
+      );
+      return;
+    }
     pressedAt = performance.now();
     show({ kind: 'starting' });
     recording = deps.record({ held: true, onListening: () => recording && show({ kind: 'listening' }) });
@@ -154,6 +175,13 @@ export function tutorFor(
     const mine = recording;
     if (!mine) return;
     deps.wakeAudio();
+    // Let go before the microphone gave any sound (it's slow to open), nothing was heard: stopping now would count it
+    // as a dead microphone (recorder.ts), so it's thrown away, as a tap is.
+    if (status.kind === 'starting') {
+      recording = null;
+      mine.cancel();
+      return show({ kind: 'note', text: 'Hold the ? until it says it\'s listening, then ask.' });
+    }
     if (performance.now() - pressedAt < MIN_HOLD_MS) {
       recording = null;
       mine.cancel();
@@ -168,7 +196,10 @@ export function tutorFor(
     if (!key) return show({ kind: 'note', text: 'The tutor needs an OpenAI key. Add one in Settings.' });
     show({ kind: 'thinking' });
     const wav = toWav(samples);
-    const question: TutorMessage = { role: 'user', content: [{ type: 'input_audio', input_audio: { data: await base64(wav), format: 'wav' } }] };
+    const data = await base64(wav);
+    // The card went while the recording was being made ready: nothing is sent.
+    if (gone) return;
+    const question: TutorMessage = { role: 'user', content: [{ type: 'input_audio', input_audio: { data, format: 'wav' } }] };
     const controller = (asking = new AbortController());
     // What was asked, as words, for the bubble: written out alongside the answer, and fine to go without.
     const yours: Turn = { who: 'you', text: '…' };

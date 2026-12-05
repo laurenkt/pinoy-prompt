@@ -161,7 +161,9 @@ async function askTutor(page, answer) {
     Object.assign(browserTutorDeps, {
       key: () => 'sk-screenshot-0000000000000000000000',
       recordingSupported: () => true,
-      record: () => {
+      microphoneAllowed: () => true,
+      record: ({ onListening }) => {
+        setTimeout(() => onListening?.(), 50);
         let done;
         const audio = new Promise((resolve) => (done = resolve));
         return { audio, stop: () => done({ samples, speech: true }), cancel: () => done({ samples, speech: false }) };

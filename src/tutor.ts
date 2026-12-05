@@ -3,7 +3,7 @@
 // progress through read-only tools, adding what it knows of Tagalog itself. It never changes anything: no tool writes,
 // and nothing it says is kept once the card goes.
 
-import { ALL_CARDS, cardKey, getCard, isVocab, studyWays, unitOf, type Card, type Way } from './deck';
+import { ALL_CARDS, cardKey, isVocab, keyed, studyWays, unitOf, type Card, type Way } from './deck';
 import { DAY_MS } from './srs';
 import { STRENGTHS, strengthOf } from './memory';
 import type { TutorTool } from './openai';
@@ -15,7 +15,7 @@ export interface TutorCard {
   card: Card;
   /** How it was asked: read (meaning from the Tagalog), listen, recall (the Tagalog from the English) or speak. */
   way: Way;
-  /** Whether the learner got it: true, false, or null when it was self-rated or not marked. */
+  /** Whether the learner got it: true, false, or null when it was turned over to check and not rated yet. */
   right: boolean | null;
   /** What the learner answered, if it wasn't the card's own answer: a wrong choice, or what they typed. */
   answer?: string;
@@ -27,6 +27,9 @@ const WAY_ASKED: Record<Way, string> = {
   recall: 'shown the English and asked how to say it in Tagalog',
   speak: 'asked to say the Tagalog out loud',
 };
+
+/** How a way of asking a card reads in a sentence. */
+const WAY_NAME: Record<Way, string> = { read: 'read', listen: 'heard', recall: 'recalled', speak: 'said' };
 
 /** A card in a line: its Tagalog, meaning and how it's said. */
 function line(card: Card): string {
@@ -50,7 +53,7 @@ export function howKnown(progress: Progress, card: Card, now: number): string {
 /** What the tutor is told: who it is, how to talk, and the card on screen. */
 export function tutorInstructions(on: TutorCard, progress: Progress, now: number): string {
   const { card, way, right, answer } = on;
-  const outcome = right === null ? 'and rated themselves' : right ? 'and got it right' : `and got it wrong${answer ? `, answering "${answer}"` : ''}`;
+  const outcome = right === null ? 'and turned it over to check the answer, not rated yet' : right ? 'and got it right' : `and got it wrong${answer ? `, answering "${answer}"` : ''}`;
   const about = isVocab(card)
     ? `The card: ${line(card)}.${card.note ? ` Tip on the card: ${card.note}` : ''} Memory hook on the card: ${card.hook}`
     : `The card is a guide (${card.kind}): ${card.en}, with the example ${card.tl}. It explains: ${card.note ?? card.hook}`;
@@ -160,18 +163,21 @@ export function tutorLookUp(progress: Progress, now: number, name: string, args:
       return `${known.length} words and phrases met. ${listed.join('; ')}`;
     }
     case 'my_progress': {
-      const met = Object.keys(progress.cards)
-        .map((key) => [getCard(key), progress.cards[key]] as const)
-        .filter((m): m is [Card, (typeof progress.cards)[string]] => m[0] !== undefined);
-      const counts = STRENGTHS.map((s) => `${met.filter(([, state]) => strengthOf(state) === s.id).length} ${s.label.toLowerCase()}`);
-      const lately = met.filter(([, state]) => now - state.introduced < 7 * DAY_MS).map(([c]) => c.tl);
-      const forgotten = met
-        .filter(([, state]) => state.lapses > 0)
-        .sort((a, b) => b[1].lapses - a[1].lapses)
+      // Every way each card is studied (read, listen, recall), each with its own schedule.
+      const ways = Object.entries(progress.cards).flatMap(([key, state]) => {
+        const k = keyed(key);
+        return k ? [{ ...k, state }] : [];
+      });
+      const met = ways.filter((w) => w.way === 'read');
+      const counts = STRENGTHS.map((s) => `${ways.filter((w) => strengthOf(w.state) === s.id).length} ${s.label.toLowerCase()}`);
+      const lately = met.filter((w) => now - w.state.introduced < 7 * DAY_MS).map((w) => w.card.tl);
+      const forgotten = ways
+        .filter((w) => w.state.lapses > 0)
+        .sort((a, b) => b.state.lapses - a.state.lapses)
         .slice(0, 10)
-        .map(([c, state]) => `${c.tl} (${c.en}), forgotten ${state.lapses} times`);
+        .map((w) => `${w.card.tl} (${w.card.en}), forgotten ${w.state.lapses} times when ${WAY_NAME[w.way]}`);
       return [
-        `Met ${met.length} of ${ALL_CARDS.length} cards in the app: ${counts.join(', ')}.`,
+        `Met ${met.length} of ${ALL_CARDS.length} cards in the app. By how firmly each way of asking them (read, heard, recalled) is held: ${counts.join(', ')}.`,
         `Met in the last week: ${lately.join(', ') || 'none'}.`,
         `Forgotten most: ${forgotten.join('; ') || 'none yet'}.`,
       ].join('\n');
