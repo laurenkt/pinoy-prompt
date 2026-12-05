@@ -211,6 +211,39 @@ describe('startCall', () => {
     expect(f.peer.channel.sent.at(-1)).toEqual({ type: 'session.close' });
   });
 
+  it('can have a thinking model behind it, running its lookups in the app and counting what it cost', async () => {
+    localStorage.clear();
+    const f = fakeCall(json(201, { session: { id: 'live_1' }, transport: { type: 'webrtc', sdp: 'answer' } }));
+    const onToolCall = vi.fn((_name: string, args: unknown) => `found ${(args as { query: string }).query}`);
+    const tools = [{ name: 'find_cards', description: 'Find cards.', parameters: { type: 'object', properties: {} } }];
+    await startCall(KEY, { instructions: 'Be the voice.', backend: { model: TUTOR_MODEL, effort: 'medium', instructions: 'Be the brains.', tools } }, { ...f.events, onToolCall }, f.deps);
+    const body = JSON.parse(String(f.fetchFn.mock.calls[0][1]!.body));
+    expect(body.session.delegation).toEqual({
+      type: 'responses',
+      responses: { model: TUTOR_MODEL, instructions: 'Be the brains.', reasoning: { effort: 'medium' }, tools: [{ type: 'function', ...tools[0] }], tool_choice: 'auto' },
+    });
+    // No greeting: it waits to be asked.
+    expect(body.session.input).toBeUndefined();
+    f.peer.channel.emit({ type: 'session.started', session: {} });
+    expect(f.peer.channel.sent).toEqual([]);
+    const usage = { input_tokens: 1000, output_tokens: 200 };
+    const envelope = (event: object) => f.peer.channel.emit({ type: 'response.event', delegation_id: 'del_1', event });
+    envelope({ type: 'response.created', response: { id: 'resp_1', output: [] } });
+    envelope({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_1', name: 'find_cards', arguments: '{"query":"papunta"}' } });
+    // Answered once the response is done, with every call's output, then told to carry on.
+    expect(f.peer.channel.sent).toEqual([]);
+    envelope({ type: 'response.completed', response: { id: 'resp_1', output: [], usage } });
+    expect(onToolCall).toHaveBeenCalledWith('find_cards', { query: 'papunta' });
+    expect(f.peer.channel.sent).toEqual([
+      { type: 'response.item.create', event_id: 'backend_1', item: { type: 'function_call_output', call_id: 'call_1', output: 'found papunta' } },
+      { type: 'response.create', event_id: 'backend_2' },
+    ]);
+    expect(getSpend().total).toBeCloseTo(tokenCost(TUTOR_MODEL, usage), 10);
+    // A response with nothing to run asks for nothing more.
+    envelope({ type: 'response.completed', response: { id: 'resp_2', output: [] } });
+    expect(f.peer.channel.sent).toHaveLength(2);
+  });
+
   it('says when the microphone is open, before the call connects', async () => {
     const f = fakeCall(json(201, { session: { id: 'live_1' }, transport: { type: 'webrtc', sdp: 'answer' } }));
     const onMicrophone = vi.fn(() => expect(f.fetchFn).not.toHaveBeenCalled());

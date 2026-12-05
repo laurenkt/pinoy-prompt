@@ -51,6 +51,29 @@ export function forgetApiKey(): void {
 const TALK_VOICE = 'beacon';
 
 /** Clear the voice choice Settings used to offer, now that there's only Beacon. Safe to delete once old installs have all launched since. */
+const CLASSIC_TUTOR_STORAGE = 'pinoy-prompt:classic-tutor';
+
+/**
+ * Whether the tutor talks live (GPT-Live): the default. Settings can switch it to the one-question-at-a-time voice,
+ * kept on this device like the key.
+ */
+export function liveTutorChosen(): boolean {
+  try {
+    return localStorage.getItem(CLASSIC_TUTOR_STORAGE) === null;
+  } catch {
+    return true;
+  }
+}
+
+export function chooseLiveTutor(on: boolean): void {
+  try {
+    if (on) localStorage.removeItem(CLASSIC_TUTOR_STORAGE);
+    else localStorage.setItem(CLASSIC_TUTOR_STORAGE, '1');
+  } catch {
+    // Not saved: the default stands.
+  }
+}
+
 export function forgetRetiredVoiceChoice(): void {
   try {
     localStorage.removeItem(RETIRED_VOICE_STORAGE);
@@ -459,7 +482,7 @@ export async function transcribe(
  */
 export const TUTOR_MODEL = 'gpt-5.5';
 /** How hard it thinks: low was quicker by a few seconds but stretched patterns to fit words they don't ("mauna" as an -um- word); medium kept its Tagalog right. */
-const TUTOR_EFFORT = 'medium';
+export const TUTOR_EFFORT = 'medium';
 /** Reads the tutor's answer aloud. */
 export const TUTOR_SPEECH_MODEL = 'gpt-4o-mini-tts';
 /**
@@ -667,6 +690,23 @@ export interface CallEvents {
   onMicrophone?(): void;
   /** How the AI's voice is coming through so far, every few seconds once connected. */
   onQuality?(quality: CallQuality): void;
+  /**
+   * For a call started with a `backend`: the backend model calls one of its tools, run by the app. What it returns
+   * goes back to the backend as the tool's output.
+   */
+  onToolCall?(name: string, args: unknown): string;
+}
+
+/**
+ * A model behind the call that thinks for it (GPT-Live's Responses delegation): the AI hands it what needs working out,
+ * OpenAI runs it with these instructions and tools (the app runs the tools, onToolCall), and the AI says what it
+ * comes back with.
+ */
+export interface CallBackend {
+  model: string;
+  effort: string;
+  instructions: string;
+  tools: TutorTool[];
 }
 
 /**
@@ -699,6 +739,13 @@ export function callQuality(report: RTCStatsReport): CallQuality | null {
   });
   if (!samples) return null;
   return { concealed: concealed / samples, lost: received + lost ? lost / (received + lost) : 0 };
+}
+
+/** A Responses event from a call's backend, passed on in a `response.event` envelope. */
+interface BackendEvent {
+  type?: string;
+  item?: { type?: string; call_id?: string; name?: string; arguments?: string };
+  response?: { usage?: TokenUsage };
 }
 
 /** How the app adds to what the AI knows mid-call: something to say aloud, to know without saying, or an instruction. */
@@ -759,7 +806,13 @@ const ABANDONED = 'The call was abandoned while connecting.';
  */
 export async function startCall(
   key: string,
-  { instructions, greeting, signal, delegate = false }: { instructions: string; greeting: string; signal?: AbortSignal; delegate?: boolean },
+  {
+    instructions,
+    greeting,
+    signal,
+    delegate = false,
+    backend,
+  }: { instructions: string; greeting?: string; signal?: AbortSignal; delegate?: boolean; backend?: CallBackend },
   events: CallEvents,
   deps: CallDeps = browserCallDeps,
 ): Promise<Call> {
@@ -873,8 +926,20 @@ export async function startCall(
         instructions,
         audio: { output: { voice: TALK_VOICE } },
         ...(delegate && { delegation: { type: 'client', acknowledgement_delay_ms: DELEGATION_ACK_DELAY_MS } }),
+        ...(backend && {
+          delegation: {
+            type: 'responses',
+            responses: {
+              model: backend.model,
+              instructions: backend.instructions,
+              reasoning: { effort: backend.effort },
+              tools: backend.tools.map((t) => ({ type: 'function', ...t })),
+              tool_choice: 'auto',
+            },
+          },
+        }),
         // OpenAI's guide: greeting instructions as a developer message at startup, then again once started.
-        input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: greeting }] }],
+        ...(greeting && { input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: greeting }] }] }),
       },
       transport: { type: 'webrtc', sdp: offer.sdp },
     }, deps.fetch, signal);
@@ -916,6 +981,7 @@ export async function startCall(
       usage?: { seconds?: number };
       error?: { message?: string };
       delegation?: { id?: string; target?: string };
+      event?: BackendEvent;
     };
     try {
       event = JSON.parse(data);
@@ -927,7 +993,7 @@ export async function startCall(
       case 'session.started':
         startedAt ??= Date.now();
         events.onStarted();
-        if (!greeted && channel?.readyState === 'open') {
+        if (greeting && !greeted && channel?.readyState === 'open') {
           greeted = true;
           try {
             channel.send(JSON.stringify({ type: 'session.commentary.append', event_id: 'greeting', delegation_id: null, content: greeting }));
@@ -951,7 +1017,10 @@ export async function startCall(
         }
         break;
       case 'session.delegation.created':
-        if (event.delegation?.id) events.onDelegation?.(event.delegation.id);
+        if (event.delegation?.id && event.delegation.target !== 'responses') events.onDelegation?.(event.delegation.id);
+        break;
+      case 'response.event':
+        if (backend && event.event) fromBackend(event.event);
         break;
       case 'session.closed':
         finish();
@@ -961,6 +1030,46 @@ export async function startCall(
         console.warn('Talk:', event.error?.message);
         break;
     }
+  }
+
+  /** The backend's tool calls in the response under way, answered together once it completes. */
+  let calls: { call_id: string; name: string; arguments?: string }[] = [];
+  let sent = 0;
+  const send = (event: object) => {
+    if (channel?.readyState !== 'open') return;
+    try {
+      channel.send(JSON.stringify({ ...event, event_id: `backend_${++sent}` }));
+    } catch {
+      // The channel is closing; the call ends with it.
+    }
+  };
+  function fromBackend(e: BackendEvent): void {
+    if (e.type === 'response.output_item.done' && e.item?.type === 'function_call' && e.item.call_id && e.item.name) {
+      calls.push({ call_id: e.item.call_id, name: e.item.name, arguments: e.item.arguments });
+      return;
+    }
+    if (e.type !== 'response.completed' && e.type !== 'response.done') return;
+    if (backend && e.response?.usage) addSpend(tokenCost(backend.model, e.response.usage));
+    if (!calls.length) return;
+    const answered = calls;
+    calls = [];
+    for (const call of answered) {
+      let args: unknown = {};
+      try {
+        args = JSON.parse(call.arguments || '{}');
+      } catch {
+        // Looked up with nothing, which says what it can.
+      }
+      let output: string;
+      try {
+        output = events.onToolCall?.(call.name, args) ?? 'That lookup is not available.';
+      } catch {
+        output = 'That lookup failed.';
+      }
+      send({ type: 'response.item.create', item: { type: 'function_call_output', call_id: call.call_id, output } });
+    }
+    // The outputs alone don't resume the backend.
+    send({ type: 'response.create' });
   }
 
   limit = setTimeout(() => finish(), MAX_CALL_SECONDS * 1000);

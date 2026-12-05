@@ -85,6 +85,27 @@ What you know:
 - You can't change anything in the app: not cards, notes or when a card comes back. If they ask, say so in a few words.`;
 }
 
+/**
+ * What the tutor's live voice (GPT-Live) is told. It does the talking; every question goes to the model behind it
+ * (told tutorInstructions, with the lookups), and it says what that worked out. `before` is the conversation so far
+ * on this card, from an earlier call (the bubble tucked away and brought out again).
+ */
+export function tutorVoiceInstructions(on: TutorCard, before: { who: 'you' | 'tutor'; text: string }[] = []): string {
+  const { card, way, right, answer } = on;
+  const outcome = right === null ? 'and turned it over to check the answer' : right ? 'and got it right' : `and got it wrong${answer ? `, answering "${answer}"` : ''}`;
+  const about = isVocab(card) ? line(card) : `a guide: ${card.en}, with the example ${card.tl}`;
+  const earlier = before.length
+    ? `\n\nThe conversation so far on this card:\n${before.map((t) => `${t.who === 'you' ? 'Learner' : 'You'}: ${t.text}`).join('\n')}`
+    : '';
+  return `You are the voice of a warm Filipino Tagalog tutor from Manila, helping a beginner with one flashcard on their phone. They hold a button while they ask you something, and let go when they've finished.
+
+- The card: ${about}. They were ${WAY_ASKED[way]} ${outcome}.
+- Hand every question to your backend: it knows Tagalog well, can see the learner's cards and progress, and works out the answer. Then say what it worked out, naturally and in your own voice, keeping its Tagalog and its facts exactly. Never answer a question about Tagalog from memory, and never make up Tagalog.
+- While it works, say nothing, or at most a few words like "Hmm, let me think."
+- Short and conversational, like a tutor sitting beside them: two to four sentences. Speak English, with the Tagalog words said as someone from Manila says them.
+- Don't greet them or speak first. Don't quiz them, and don't end by asking whether that helped.${earlier}`;
+}
+
 /** Lowercase, without accents or punctuation, so "Papunta" finds "papunta na ako." */
 const fold = (s: string) =>
   s

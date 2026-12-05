@@ -3,13 +3,30 @@
 // on screen: the screen makes one tutor per question and drops it when the question goes (dispose), so nothing of it
 // is kept. Only with an OpenAI key, the microphone on and the sound on (quiet mode turns it off with either).
 
-import { audioContext, clipsSupported } from '../audio-engine';
-import { AiError, askTutor, errorText, getApiKey, speakTutor, transcribe, type TutorMessage } from '../openai';
+import { audioContext, clipsSupported, holdAudio } from '../audio-engine';
+import {
+  AiError,
+  askTutor,
+  browserCallDeps,
+  callSupported,
+  errorText,
+  getApiKey,
+  liveTutorChosen,
+  speakTutor,
+  startCall,
+  transcribe,
+  TUTOR_EFFORT,
+  TUTOR_MODEL,
+  type Call,
+  type CallDeps,
+  type TutorMessage,
+} from '../openai';
 import type { Progress } from '../progress-schema';
 import { askMicrophone, microphoneAllowed } from '../microphone';
 import { record, recordingSupported, RecordError, toWav, type Recording } from '../recorder';
 import { listeningSound, playAudio, stop } from '../speech';
-import { TUTOR_TOOLS, tutorInstructions, tutorLookUp, type TutorCard } from '../tutor';
+import { addPiece, type SpokenTurn } from '../talk';
+import { TUTOR_TOOLS, tutorInstructions, tutorLookUp, tutorVoiceInstructions, type TutorCard } from '../tutor';
 import { h, icon } from '../ui';
 import { PROBLEMS } from './speak';
 
@@ -21,6 +38,10 @@ import { PROBLEMS } from './speak';
 export const TAP_MS = 400;
 /** How long a tucked-away bubble takes to shrink into the "?", at most (its animation, or none, can end it sooner). */
 const TUCK_MS = 300;
+/** A live call with nothing said in it for this long is hung up, as it's billed while open; the next question calls again. */
+export const CALL_IDLE_MS = 60_000;
+/** How long a question to the live tutor waits for it to start answering before saying none came. */
+const LIVE_ANSWER_MS = 30_000;
 
 export interface TutorDeps {
   key(): string | null;
@@ -41,6 +62,15 @@ export interface TutorDeps {
   askMicrophone(): Promise<boolean>;
   /** Run `fn` after `ms`, unless the function it gives back is called first. */
   after(ms: number, fn: () => void): () => void;
+  /**
+   * Whether the tutor talks live (GPT-Live, with the thinking model and lookups behind it) rather than writing out the
+   * question, answering it and reading the answer aloud. Settings can turn it off.
+   */
+  liveTutor(): boolean;
+  startCall: typeof startCall;
+  callDeps: CallDeps;
+  /** Keep the shared audio running through a call, for the listening sound (see "Sounds beside a call"). */
+  holdAudio(hold: boolean): void;
 }
 
 export const browserTutorDeps: TutorDeps = {
@@ -61,6 +91,10 @@ export const browserTutorDeps: TutorDeps = {
     const timer = setTimeout(fn, ms);
     return () => clearTimeout(timer);
   },
+  liveTutor: () => liveTutorChosen() && callSupported(),
+  startCall,
+  callDeps: browserCallDeps,
+  holdAudio,
 };
 
 /** Whether a card can offer the tutor: a key to ask with, and the mic and sound both on. */
@@ -116,6 +150,21 @@ export function tutorFor(
   let tapOnly = false;
   /** What the open bubble lies over, set aside (place()). */
   const under: Element[] = [];
+  /** Talking live (GPT-Live) rather than one question at a time; fixed for the card. */
+  const live = deps.liveTutor();
+  /** The live call, once connected, or connecting (`calling`); `connected` once it's listening. */
+  let call: Call | null = null;
+  let calling: AbortController | null = null;
+  let connected = false;
+  /** Counts calls started and ended, so one hung up says nothing more. */
+  let calls = 0;
+  /** This call's transcript, and how many of `turns` came before it (an earlier call on this card). */
+  let spoken: SpokenTurn[] = [];
+  let base = 0;
+  /** The press that started the call, so a tap that only opened it can hang up again. */
+  let openedByPress = false;
+  let idle: (() => void) | null = null;
+  let unanswered: (() => void) | null = null;
 
   const button: HTMLButtonElement = h(
     'button',
@@ -159,7 +208,108 @@ export function tutorFor(
     if (closed || bubble.hidden) return;
     closed = true;
     stop();
+    // A live voice stops with its call: the next question calls again, told what was said.
+    hangUp();
+    if (live && status.kind === 'thinking') status = { kind: 'idle' };
     draw();
+  }
+
+  /** Call the live tutor (inside the touch, so iOS lets its voice play), told the card and what was said before. */
+  function openCall(): void {
+    if (call || calling) return;
+    const key = deps.key();
+    if (!key) return show({ kind: 'note', text: 'The tutor needs an OpenAI key. Add one in Settings.' });
+    const controller = (calling = new AbortController());
+    // This call, while it's the tutor's: not hung up, and no other started since.
+    const token = ++calls;
+    const mine = () => token === calls;
+    connected = false;
+    spoken = [];
+    base = turns.length;
+    deps.holdAudio(true);
+    const card = on();
+    void deps
+      .startCall(
+        key,
+        {
+          instructions: tutorVoiceInstructions(card, turns.slice()),
+          signal: controller.signal,
+          backend: { model: TUTOR_MODEL, effort: TUTOR_EFFORT, instructions: tutorInstructions(card, progress, now()), tools: TUTOR_TOOLS },
+        },
+        {
+          onStarted: () => {
+            if (!mine()) return;
+            connected = true;
+            if (committed && down) listening();
+          },
+          onTranscript: (who, text, start, end) => {
+            if (!mine() || gone) return;
+            addPiece(spoken, who, text, start, end);
+            turns.splice(base, turns.length - base, ...spoken.map((t): Turn => ({ who: t.who === 'you' ? 'you' : 'tutor', text: t.text })));
+            if (who === 'ai' && status.kind === 'thinking') {
+              unanswered?.();
+              unanswered = null;
+              status = { kind: 'idle' };
+            }
+            stillTalking();
+            draw();
+          },
+          onUsage: () => {},
+          onToolCall: (name, args) => tutorLookUp(progress, now(), name, args),
+          onEnded: (e) => {
+            if (!mine()) return;
+            calls++;
+            callOver();
+            if (e && !gone) show({ kind: 'note', text: errorText(e) });
+          },
+        },
+        deps.callDeps,
+      )
+      .then(
+        (c) => {
+          if (!mine()) return c.hangUp();
+          calling = null;
+          call = c;
+          // Heard only while the "?" is held.
+          c.setMuted(!(committed && down));
+          stillTalking();
+        },
+        (e: unknown) => {
+          if (!mine()) return;
+          calls++;
+          calling = null;
+          callOver();
+          if (!gone) show({ kind: 'note', text: errorText(e) });
+        },
+      );
+  }
+
+  /** Something was said: the call stays open a while longer. */
+  function stillTalking(): void {
+    idle?.();
+    idle = deps.after(CALL_IDLE_MS, hangUp);
+  }
+
+  /** The call is over, or given up: let go of what it held. */
+  function callOver(): void {
+    idle?.();
+    idle = null;
+    unanswered?.();
+    unanswered = null;
+    connected = false;
+    call = null;
+    deps.holdAudio(false);
+  }
+
+  /** End the live call, or stop it connecting. */
+  function hangUp(): void {
+    if (!call && !calling) return;
+    calls++;
+    calling?.abort();
+    calling = null;
+    const c = call;
+    callOver();
+    c?.hangUp();
   }
 
   /** Lay the bubble over the panel the "?" is in, under the "?" (or over it, without room below), its tail on the "?". */
@@ -276,7 +426,7 @@ export function tutorFor(
    */
   function press(): void {
     // Down still from a release that never came (the key let go elsewhere): this is a new press.
-    if (down && !waiting && !recording && !tapOnly) down = false;
+    if (down && !waiting && !recording && !tapOnly && !(live && committed)) down = false;
     if (gone || down || recording) return;
     down = true;
     onPress?.();
@@ -297,6 +447,12 @@ export function tutorFor(
     deps.wakeAudio();
     committed = false;
     heard = false;
+    if (live) {
+      openedByPress = !call && !calling;
+      openCall();
+      waiting = deps.after(TAP_MS, commit);
+      return;
+    }
     const mine = deps.record({
       held: true,
       onListening: () => {
@@ -327,9 +483,19 @@ export function tutorFor(
   /** Held past a tap: it's a question. */
   function commit(): void {
     waiting = null;
-    if (gone || !down || !recording) return;
+    if (gone || !down || (!recording && !live)) return;
     committed = true;
     closed = false;
+    if (live) {
+      // The voice stops for the question (GPT-Live hears it start), and so does the card's word.
+      stop();
+      if (!call && !calling) openCall();
+      call?.setMuted(false);
+      stillTalking();
+      if (connected) listening();
+      else show({ kind: 'starting' });
+      return;
+    }
     // The tutor's last answer (or the card's word) stops for the new question, and an answer still on its way is given up.
     asking?.abort();
     stop();
@@ -371,7 +537,24 @@ export function tutorFor(
     }
     if (waiting) {
       drop();
+      // A tap that only called the tutor (to say how to ask, or bring out the bubble) hangs up again.
+      if (live && openedByPress) hangUp();
       return tap();
+    }
+    if (live) {
+      committed = false;
+      call?.setMuted(true);
+      if (!connected) {
+        hangUp();
+        return show({ kind: 'note', text: "Hold the ? until it says it's listening, then ask." });
+      }
+      show({ kind: 'thinking' });
+      unanswered?.();
+      unanswered = deps.after(LIVE_ANSWER_MS, () => {
+        unanswered = null;
+        if (status.kind === 'thinking') show({ kind: 'note', text: 'No answer came. Hold the ? and ask again.' });
+      });
+      return;
     }
     const mine = recording;
     if (!mine) return;
@@ -391,8 +574,13 @@ export function tutorFor(
     if (!down) return;
     down = false;
     tapOnly = false;
-    const wasQuestion = committed && !!recording;
+    const wasQuestion = committed && (!!recording || live);
     drop();
+    if (live) {
+      committed = false;
+      call?.setMuted(true);
+      if (openedByPress && !turns.length) hangUp();
+    }
     if (wasQuestion) show({ kind: 'idle' });
   }
 
@@ -471,6 +659,7 @@ export function tutorFor(
       if (gone) return;
       gone = true;
       drop();
+      hangUp();
       uncover();
       asking?.abort();
       turns.length = 0;
